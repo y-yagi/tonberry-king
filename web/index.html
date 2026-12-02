@@ -81,6 +81,7 @@ body.panel-open main { margin-right: var(--pw); max-width: none; }
 .card.waiting_permission { box-shadow: 0 0 0 2px var(--perm-bg); }
 .card.selected { outline: 2px solid var(--primary); outline-offset: 1px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row .cost { margin-left: auto; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
 .badge { background: var(--cb); color: var(--c); font-weight: 700; font-size: 12px; padding: 1px 8px; border-radius: 999px; }
 .meta { color: var(--muted); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -441,6 +442,21 @@ function subagentList(s) {
   return items.length ? `<ul class="subs">${items.join("")}</ul>` : "";
 }
 
+function usd(v) { return v >= 100 ? `$${v.toFixed(0)}` : v >= 1 ? `$${v.toFixed(2)}` : `$${v.toFixed(3)}`; }
+function kTok(n) { return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}k` : String(n); }
+// Estimated cost at API list prices, from the usage in the session's transcripts.
+function costTitle(c) {
+  return ["Estimated at API list prices (not your plan's billing)",
+    c.subagent_usd ? `subagents ${usd(c.subagent_usd)}` : "",
+    `input ${kTok(c.input_tokens)} · output ${kTok(c.output_tokens)} · cache read ${kTok(c.cache_read_tokens)} · cache write ${kTok(c.cache_write_tokens)}`,
+    c.unpriced_models?.length ? `no price for: ${c.unpriced_models.join(", ")}` : ""].filter(Boolean).join("\n");
+}
+function costSpan(s) {
+  const c = s.cost;
+  if (!c) return "";
+  return `<span class="meta cost" title="${esc(costTitle(c))}">≈${usd(c.usd)}${c.unpriced_models?.length ? "+" : ""}</span>`;
+}
+
 function card(s) {
   const st = s.status;
   const activity = st === "running"
@@ -460,6 +476,7 @@ function card(s) {
     <div class="row">
       <span class="badge">${LABEL[st] || esc(st)}</span>
       <span class="meta">for ${agoSpan(s.status_since || s.updated_at)}</span>
+      ${costSpan(s)}
     </div>
     <div class="title" title="${esc(s.first_prompt)}">${esc(s.first_prompt || "(no prompt yet)")}</div>
     ${s.message ? `<div class="msg">${esc(s.message)}</div>` : ""}
@@ -521,8 +538,10 @@ function render() {
     const p = home(cwd);
     const i = p.lastIndexOf("/");
     const branch = list.find((s) => s.branch)?.branch;
+    const total = list.reduce((a, s) => a + (s.cost?.usd || 0), 0);
     return `<section class="group"><h2><span>${esc(p.slice(0, i + 1))}<b>${esc(p.slice(i + 1))}</b></span>
       ${branch ? `<span>⎇ ${esc(branch)}</span>` : ""}<span>· ${list.length} ${list.length === 1 ? "session" : "sessions"}</span>
+      ${total ? `<span title="Estimated total at API list prices">· ≈${usd(total)}</span>` : ""}
       <button class="pc-only" data-act="launch-here" data-dir="${esc(p)}" title="Launch a new session in this directory">+ Launch here</button></h2>
       <div class="cards">${list.map(card).join("")}</div></section>`;
   }).join("");
@@ -631,7 +650,9 @@ function updatePanel() {
   $("pAttach").innerHTML = s.tmux_session
     ? `Attach from a terminal: <code class="mono">tmux attach -t ${esc(s.tmux_session)}</code> <button id="pCopy">Copy</button>` : "";
   const meta = [s.tmux_session ? "" : s.tty && `tty ${s.tty}`, s.pid && `pid ${s.pid}`, `id ${s.id.replace(/^launch-/, "").slice(0, 8)}`].filter(Boolean).join(" · ");
-  $("pDir").textContent = `${home(s.cwd)}${s.branch ? ` ⎇ ${s.branch}` : ""} · ${meta}`;
+  const cost = s.cost ? ` · ≈${usd(s.cost.usd)}${s.cost.subagent_usd ? ` (subagents ${usd(s.cost.subagent_usd)})` : ""}` : "";
+  $("pDir").textContent = `${home(s.cwd)}${s.branch ? ` ⎇ ${s.branch}` : ""} · ${meta}${cost}`;
+  $("pDir").title = s.cost ? costTitle(s.cost) : "";
   const setBox = (id, text) => { $(id).hidden = !text; $(id).querySelector(".box").textContent = text || ""; };
   setBox("pPrompt", s.last_prompt && s.last_prompt !== s.first_prompt ? s.last_prompt : "");
   setBox("pLast", s.status !== "running" ? s.last_assistant : "");

@@ -88,6 +88,7 @@ type Session struct {
 	TurnEnded      bool       `json:"turn_ended,omitempty"` // the main agent has finished its turn
 	WakeAt         *time.Time `json:"wake_at,omitempty"`    // when a ScheduleWakeup of the current turn resumes the session
 	WakeReason     string     `json:"wake_reason,omitempty"`
+	Cost           *Cost      `json:"cost,omitempty"` // estimated from the transcript; see cost.go
 	StartedAt      time.Time  `json:"started_at"`
 	UpdatedAt      time.Time  `json:"updated_at"`
 	StatusSince    time.Time  `json:"status_since"`
@@ -971,12 +972,15 @@ func serve(cfg serveConfig) error {
 	go func() {
 		t := time.NewTicker(livenessTick)
 		defer t.Stop()
+		costs := newCostTracker()
+		store.updateCosts(costs)
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
 				store.sweep()
+				store.updateCosts(costs)
 				store.persist()
 			}
 		}
