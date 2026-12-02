@@ -164,7 +164,6 @@ type costTracker struct {
 }
 
 type sessionUsage struct {
-	main  string
 	files map[string]*fileCursor
 	msgs  map[string]msgUsage
 }
@@ -178,23 +177,28 @@ func subagentTranscripts(main string) []string {
 	return files
 }
 
-// update reads what is new in the session's transcripts. It reports whether anything changed.
-func (t *costTracker) update(id, transcript string) (Cost, bool) {
+// update reads what is new in the session's transcripts (the current one and
+// those from before /clear, each with its subagents). It reports whether
+// anything changed.
+func (t *costTracker) update(id string, transcripts []string) (Cost, bool) {
 	su := t.sessions[id]
-	if su == nil || su.main != transcript {
-		su = &sessionUsage{main: transcript, files: map[string]*fileCursor{}, msgs: map[string]msgUsage{}}
+	if su == nil {
+		su = &sessionUsage{files: map[string]*fileCursor{}, msgs: map[string]msgUsage{}}
 		t.sessions[id] = su
 	}
 	changed := false
-	paths := append([]string{transcript}, subagentTranscripts(transcript)...)
-	for i, p := range paths {
-		cur := su.files[p]
-		if cur == nil {
-			cur = &fileCursor{}
-			su.files[p] = cur
-		}
-		if readUsage(p, cur, i > 0, su.msgs) {
-			changed = true
+	for _, main := range transcripts {
+		paths := append([]string{main}, subagentTranscripts(main)...)
+		for i, p := range paths {
+			cur := su.files[p]
+			if cur == nil {
+				cur = &fileCursor{}
+				su.files[p] = cur
+				changed = true // a newly added transcript changes the total even when empty
+			}
+			if readUsage(p, cur, i > 0, su.msgs) {
+				changed = true
+			}
 		}
 	}
 	return su.total(), changed
@@ -275,13 +279,17 @@ func (su *sessionUsage) total() Cost {
 // updateCosts refreshes the cost of every session with a transcript. File
 // reads happen outside the store lock.
 func (s *Store) updateCosts(t *costTracker) {
-	type ref struct{ id, path string }
+	type ref struct {
+		id    string
+		paths []string
+	}
 	var refs []ref
 	keep := map[string]bool{}
 	s.mu.Lock()
 	for id, x := range s.sessions {
 		if x.TranscriptPath != "" {
-			refs = append(refs, ref{id, x.TranscriptPath})
+			paths := append(slices.Clone(x.PrevTranscripts), x.TranscriptPath)
+			refs = append(refs, ref{id, paths})
 			keep[id] = true
 		}
 	}
@@ -294,7 +302,7 @@ func (s *Store) updateCosts(t *costTracker) {
 	}
 	var results []result
 	for _, r := range refs {
-		if c, changed := t.update(r.id, r.path); changed {
+		if c, changed := t.update(r.id, r.paths); changed {
 			results = append(results, result{r.id, c})
 		}
 	}

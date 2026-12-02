@@ -29,7 +29,7 @@ func TestCostTracker(t *testing.T) {
 	os.WriteFile(filepath.Join(subDir, "agent-a.jsonl"), []byte(sub), 0o600)
 
 	tr := newCostTracker()
-	c, changed := tr.update("x", main)
+	c, changed := tr.update("x", []string{main})
 	if !changed {
 		t.Fatal("expected a change")
 	}
@@ -44,7 +44,7 @@ func TestCostTracker(t *testing.T) {
 		t.Fatalf("unpriced = %v", c.UnpricedModels)
 	}
 
-	if _, changed := tr.update("x", main); changed {
+	if _, changed := tr.update("x", []string{main}); changed {
 		t.Fatal("unchanged files reported a change")
 	}
 
@@ -52,7 +52,7 @@ func TestCostTracker(t *testing.T) {
 	f, _ := os.OpenFile(main, os.O_APPEND|os.O_WRONLY, 0)
 	f.WriteString(`-5-5","usage":{"input_tokens":0,"output_tokens":1000000,"speed":"fast"}}}` + "\n")
 	f.Close()
-	c, changed = tr.update("x", main)
+	c, changed = tr.update("x", []string{main})
 	if !changed || math.Abs(c.USD-60.2) > 1e-9 {
 		t.Fatalf("after append: usd = %v changed = %v, want 60.2", c.USD, changed)
 	}
@@ -70,5 +70,52 @@ func TestLookupPrice(t *testing.T) {
 		if !ok || p.in != want {
 			t.Errorf("%s: in = %v ok = %v, want %v", model, p.in, ok, want)
 		}
+	}
+}
+
+// After /clear the session continues under a new transcript; the usage of the
+// old transcript must still count.
+func TestCostSurvivesClear(t *testing.T) {
+	dir := t.TempDir()
+	line := func(id string) string {
+		return `{"type":"assistant","message":{"id":"` + id + `","model":"claude-opus-5-5","usage":{"input_tokens":1000000,"output_tokens":0}}}` + "\n"
+	}
+	oldT, newT := filepath.Join(dir, "old.jsonl"), filepath.Join(dir, "new.jsonl")
+	os.WriteFile(oldT, []byte(line("a")), 0o600)
+
+	s := newStore(filepath.Join(dir, "sessions.json"))
+	tr := newCostTracker()
+	ev := func(id, name, transcript string, extra map[string]any) {
+		p := map[string]any{"session_id": id, "hook_event_name": name, "transcript_path": transcript, "_pid": float64(99)}
+		for k, v := range extra {
+			p[k] = v
+		}
+		s.apply(p)
+	}
+	ev("old", "SessionStart", oldT, nil)
+	s.updateCosts(tr)
+	if c := s.sessions["old"].Cost; c == nil || c.USD != 4 {
+		t.Fatalf("old cost = %+v, want 4", c)
+	}
+
+	ev("old", "SessionEnd", oldT, map[string]any{"reason": "clear"})
+	os.WriteFile(newT, nil, 0o600)
+	ev("new", "SessionStart", newT, map[string]any{"source": "clear"})
+	if c := s.sessions["new"].Cost; c == nil || c.USD != 4 {
+		t.Fatalf("cost right after /clear = %+v, want 4", c)
+	}
+	os.WriteFile(newT, []byte(line("b")), 0o600)
+	s.updateCosts(tr)
+	if c := s.sessions["new"].Cost; c == nil || c.USD != 8 {
+		t.Fatalf("cost after /clear = %+v, want 8", c)
+	}
+
+	// A second /clear keeps both earlier transcripts.
+	third := filepath.Join(dir, "third.jsonl")
+	os.WriteFile(third, []byte(line("c")), 0o600)
+	ev("third", "SessionStart", third, map[string]any{"source": "clear"})
+	s.updateCosts(tr)
+	if c := s.sessions["third"].Cost; c == nil || c.USD != 12 {
+		t.Fatalf("cost after second /clear = %+v, want 12", c)
 	}
 }

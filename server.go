@@ -66,33 +66,36 @@ type Subagent struct {
 }
 
 type Session struct {
-	ID             string     `json:"id"`
-	Cwd            string     `json:"cwd"`
-	Branch         string     `json:"branch,omitempty"`
-	TranscriptPath string     `json:"transcript_path,omitempty"`
-	PID            int        `json:"pid,omitempty"`
-	TTY            string     `json:"tty,omitempty"`
-	TmuxPane       string     `json:"tmux_pane,omitempty"`
-	TmuxSocket     string     `json:"tmux_socket,omitempty"`
-	TmuxSession    string     `json:"tmux_session,omitempty"`
-	Launched       bool       `json:"launched,omitempty"`
-	Status         string     `json:"status"`
-	FirstPrompt    string     `json:"first_prompt,omitempty"`
-	LastPrompt     string     `json:"last_prompt,omitempty"`
-	Tool           string     `json:"tool,omitempty"`
-	ToolDetail     string     `json:"tool_detail,omitempty"`
-	ToolRunning    bool       `json:"tool_running"`
-	Message        string     `json:"message,omitempty"`
-	LastAssistant  string     `json:"last_assistant,omitempty"`
-	Subagents      []Subagent `json:"subagents,omitempty"`
-	TurnEnded      bool       `json:"turn_ended,omitempty"` // the main agent has finished its turn
-	WakeAt         *time.Time `json:"wake_at,omitempty"`    // when a ScheduleWakeup of the current turn resumes the session
-	WakeReason     string     `json:"wake_reason,omitempty"`
-	Cost           *Cost      `json:"cost,omitempty"` // estimated from the transcript; see cost.go
-	StartedAt      time.Time  `json:"started_at"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-	StatusSince    time.Time  `json:"status_since"`
-	Events         []Event    `json:"events"`
+	ID             string `json:"id"`
+	Cwd            string `json:"cwd"`
+	Branch         string `json:"branch,omitempty"`
+	TranscriptPath string `json:"transcript_path,omitempty"`
+	// PrevTranscripts are the transcripts of the sessions this one took over
+	// with /clear; their usage still counts toward the cost.
+	PrevTranscripts []string   `json:"prev_transcripts,omitempty"`
+	PID             int        `json:"pid,omitempty"`
+	TTY             string     `json:"tty,omitempty"`
+	TmuxPane        string     `json:"tmux_pane,omitempty"`
+	TmuxSocket      string     `json:"tmux_socket,omitempty"`
+	TmuxSession     string     `json:"tmux_session,omitempty"`
+	Launched        bool       `json:"launched,omitempty"`
+	Status          string     `json:"status"`
+	FirstPrompt     string     `json:"first_prompt,omitempty"`
+	LastPrompt      string     `json:"last_prompt,omitempty"`
+	Tool            string     `json:"tool,omitempty"`
+	ToolDetail      string     `json:"tool_detail,omitempty"`
+	ToolRunning     bool       `json:"tool_running"`
+	Message         string     `json:"message,omitempty"`
+	LastAssistant   string     `json:"last_assistant,omitempty"`
+	Subagents       []Subagent `json:"subagents,omitempty"`
+	TurnEnded       bool       `json:"turn_ended,omitempty"` // the main agent has finished its turn
+	WakeAt          *time.Time `json:"wake_at,omitempty"`    // when a ScheduleWakeup of the current turn resumes the session
+	WakeReason      string     `json:"wake_reason,omitempty"`
+	Cost            *Cost      `json:"cost,omitempty"` // estimated from the transcript; see cost.go
+	StartedAt       time.Time  `json:"started_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+	StatusSince     time.Time  `json:"status_since"`
+	Events          []Event    `json:"events"`
 }
 
 type Store struct {
@@ -331,6 +334,13 @@ func (s *Store) apply(p map[string]any) {
 			}
 			if cleared {
 				sess.Launched = sess.Launched || o.Launched
+				sess.PrevTranscripts = append(sess.PrevTranscripts, o.PrevTranscripts...)
+				if o.TranscriptPath != "" && o.TranscriptPath != sess.TranscriptPath {
+					sess.PrevTranscripts = append(sess.PrevTranscripts, o.TranscriptPath)
+				}
+				if sess.Cost == nil {
+					sess.Cost = o.Cost // keep showing it until the next recount
+				}
 				if sess.TmuxSession == "" && o.TmuxPane != "" && o.TmuxPane == str(p["_tmux_pane"]) {
 					sess.TmuxPane, sess.TmuxSocket, sess.TmuxSession = o.TmuxPane, o.TmuxSocket, o.TmuxSession
 				}
