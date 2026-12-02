@@ -81,7 +81,8 @@ body.panel-open main { margin-right: var(--pw); max-width: none; }
 .card.waiting_permission { box-shadow: 0 0 0 2px var(--perm-bg); }
 .card.selected { outline: 2px solid var(--primary); outline-offset: 1px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.row .cost { margin-left: auto; }
+.row-end { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.ld-open { font-size: 12px; padding: 0 6px; line-height: 1.5; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
 .badge { background: var(--cb); color: var(--c); font-weight: 700; font-size: 12px; padding: 1px 8px; border-radius: 999px; }
 .meta { color: var(--muted); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
@@ -149,7 +150,7 @@ dialog label { display: block; font-size: 12px; color: var(--muted); margin: 10p
 #lastDlg[open] { display: flex; }
 #lastDlg .ld-head { display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); }
 #lastDlg .ld-body { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 16px 20px; white-space: pre-wrap;
-  word-break: break-word; font-size: var(--ld-font, 14px); line-height: 1.6; }
+  word-break: break-word; font-size: var(--ld-font, 14px); line-height: 1.6; outline: none; }
 
 @media (max-width: 640px) {
   #panel { width: 100vw; }
@@ -201,6 +202,7 @@ body.remote .pc-only { display: none !important; }
       <span class="meta" id="pSize"></span>
       <button id="pFit" title="Resize the tmux window to fit the panel width">Fit terminal to panel</button>
       <button id="pAuto" title="Restore tmux automatic sizing (follow attached clients)">Auto size</button>
+      <button id="pLastTop" title="Show the last response full screen (Alt+R)">⛶ Response</button>
       <span class="spacer"></span>
       <label class="meta" title="Include tmux scrollback above the visible screen">History
         <select id="pHistory">
@@ -246,7 +248,7 @@ body.remote .pc-only { display: none !important; }
     </div>
     <div class="err" id="pErr"></div>
     <div id="pPrompt" hidden><div class="label">Latest instruction</div><div class="box"></div></div>
-    <div id="pLast" hidden><div class="label-row"><span class="label">Last response</span><button id="pLastFull" title="Show the last response full screen">⛶ Full screen</button></div><div class="box"></div></div>
+    <div id="pLast" hidden><div class="label-row"><span class="label">Last response</span><button id="pLastFull" title="Show the last response full screen (Alt+R)">⛶ Full screen</button></div><div class="box"></div></div>
     <details id="pEvents"><summary></summary><div class="events"></div></details>
   </div>
 </aside>
@@ -261,7 +263,7 @@ body.remote .pc-only { display: none !important; }
     <button id="ldCopy">Copy</button>
     <button id="ldClose" title="Close (Esc)">✕</button>
   </div>
-  <div class="ld-body" id="ldBody"></div>
+  <div class="ld-body" id="ldBody" tabindex="-1"></div>
 </dialog>
 
 <dialog id="launchDlg">
@@ -476,7 +478,8 @@ function card(s) {
     <div class="row">
       <span class="badge">${LABEL[st] || esc(st)}</span>
       <span class="meta">for ${agoSpan(s.status_since || s.updated_at)}</span>
-      ${costSpan(s)}
+      <span class="row-end">${costSpan(s)}
+      ${s.last_assistant ? `<button class="ld-open" data-act="last" data-id="${esc(s.id)}" title="Show the last response full screen">⛶</button>` : ""}</span>
     </div>
     <div class="title" title="${esc(s.first_prompt)}">${esc(s.first_prompt || "(no prompt yet)")}</div>
     ${s.message ? `<div class="msg">${esc(s.message)}</div>` : ""}
@@ -513,6 +516,7 @@ function render() {
   renderDirList();
 
   updatePanel();
+  syncLastDlg();
 
   const visible = sessions.filter((s) => !(hide && s.status === "ended"));
   if (visible.length === 0) {
@@ -573,6 +577,7 @@ $("main").addEventListener("click", (e) => {
   const el = e.target.closest("button[data-act]");
   if (el) {
     if (el.dataset.act === "launch-here") { openLaunch(el.dataset.dir); return; }
+    if (el.dataset.act === "last") { openLast(el.dataset.id); return; }
     runAction(el.dataset.act, el.dataset.id, el);
     return;
   }
@@ -608,18 +613,33 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape" && panelId 
 // Full-screen view of the last response.
 let ldFont = Number(store.get("ldFont")) || 14;
 function applyLdFont() { $("lastDlg").style.setProperty("--ld-font", `${ldFont}px`); store.set("ldFont", ldFont); }
+let ldId = null; // session shown in the full-screen view
 function syncLastDlg() {
   if (!$("lastDlg").open) return;
-  const text = $("pLast").querySelector(".box").textContent;
+  const s = sessions.find((x) => x.id === ldId);
+  const text = s?.last_assistant || "";
   if ($("ldBody").textContent !== text) $("ldBody").textContent = text;
-  $("ldDir").textContent = $("pDir").textContent;
+  $("ldDir").textContent = s ? `${home(s.cwd)}${s.branch ? ` ⎇ ${s.branch}` : ""} · ${s.first_prompt || ""}` : "";
 }
-$("pLastFull").addEventListener("click", () => {
+function openLast(id) {
+  const s = sessions.find((x) => x.id === id);
+  if (!s?.last_assistant) return;
+  ldId = id;
   applyLdFont();
-  $("lastDlg").showModal();
+  if (!$("lastDlg").open) $("lastDlg").showModal();
   syncLastDlg();
   $("ldBody").scrollTop = 0;
+  $("ldBody").focus();
+}
+$("pLastFull").addEventListener("click", () => openLast(panelId));
+$("pLastTop").addEventListener("click", () => openLast(panelId));
+// Alt+R toggles the full-screen view of the panel's session, even while typing.
+document.addEventListener("keydown", (e) => {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.code !== "KeyR" || e.isComposing) return;
+  if ($("lastDlg").open) { e.preventDefault(); $("lastDlg").close(); return; }
+  if (panelId && !$("launchDlg").open) { e.preventDefault(); openLast(panelId); }
 });
+$("lastDlg").addEventListener("close", () => { if (panelId && !$("panel").hidden) $("pText").focus(); });
 $("ldClose").addEventListener("click", () => $("lastDlg").close());
 $("ldFontDown").addEventListener("click", () => { ldFont = Math.max(10, ldFont - 1); applyLdFont(); });
 $("ldFontUp").addEventListener("click", () => { ldFont = Math.min(28, ldFont + 1); applyLdFont(); });
@@ -656,7 +676,7 @@ function updatePanel() {
   const setBox = (id, text) => { $(id).hidden = !text; $(id).querySelector(".box").textContent = text || ""; };
   setBox("pPrompt", s.last_prompt && s.last_prompt !== s.first_prompt ? s.last_prompt : "");
   setBox("pLast", s.status !== "running" ? s.last_assistant : "");
-  syncLastDlg();
+  $("pLastTop").disabled = !s.last_assistant;
   $("pEvents").querySelector("summary").innerHTML =
     `Events (${(s.events || []).length}) · started ${hhmmss(s.started_at)} · last ${agoSpan(s.updated_at)} ago`;
   $("pEvents").querySelector(".events").innerHTML = (s.events || []).slice().reverse().map((e) =>
