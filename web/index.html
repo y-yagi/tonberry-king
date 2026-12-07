@@ -133,6 +133,14 @@ body.resizing { cursor: col-resize; user-select: none; }
 .suggest[hidden] { display: none; }
 .sug-text { flex: 1; min-width: 0; color: var(--muted); font-style: italic; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .err { color: var(--danger); font-size: 12px; min-height: 1em; }
+#pSkillList { flex: none; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); max-height: 240px; overflow-y: auto; font-size: 12.5px; }
+#pSkillList[hidden] { display: none; }
+#pSkillList .sk { display: flex; gap: 8px; align-items: baseline; padding: 5px 10px; cursor: pointer; }
+#pSkillList .sk.sel, #pSkillList .sk:hover { background: var(--bg); }
+#pSkillList .sk-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; flex: none; }
+#pSkillList .sk-desc { color: var(--muted); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pSkillList .sk-src { margin-left: auto; flex: none; color: var(--muted); font-size: 11px; }
+#pSkillList .sk-empty { padding: 8px 10px; color: var(--muted); }
 
 dialog { border: 1px solid var(--border); border-radius: 10px; background: var(--panel); color: var(--text);
   width: min(560px, calc(100vw - 32px)); padding: 18px 20px; }
@@ -238,9 +246,11 @@ body.remote .pc-only { display: none !important; }
       <span class="label">Suggestion</span><span class="sug-text" id="pSugText"></span>
       <button id="pSugUse" title="Put the suggestion in the input (Tab in an empty input)">Use (Tab)</button>
     </div>
-    <textarea id="pText" rows="4" placeholder="Type an instruction (Ctrl+Enter to send)"></textarea>
+    <div id="pSkillList" role="listbox" hidden></div>
+    <textarea id="pText" rows="4" placeholder="Type an instruction (Ctrl+Enter to send, / for skills)"></textarea>
     <div class="row">
       <button class="primary" id="pSend">Send</button>
+      <button id="pSkills" title="Show the slash commands and skills available in this session (type / in the input)">/ Skills</button>
       <span class="hint">If Claude is busy, the message is queued as the next instruction</span>
       <span class="spacer"></span>
       <button id="pInterrupt">Interrupt (Esc)</button>
@@ -588,7 +598,7 @@ $("main").addEventListener("click", (e) => {
 
 // ---- control panel ----
 function openPanel(id) {
-  if (panelId !== id) { $("pText").value = ""; $("screen").textContent = ""; setSuggestion(""); }
+  if (panelId !== id) { $("pText").value = ""; $("screen").textContent = ""; setSuggestion(""); hideSkills(); }
   panelId = id;
   $("panel").hidden = false;
   document.body.classList.add("panel-open");
@@ -743,6 +753,7 @@ async function sendText() {
   if (!panelId || !text.trim()) return;
   $("pSend").disabled = true;
   $("pErr").textContent = "";
+  hideSkills();
   try {
     await api("POST", `/api/sessions/${encodeURIComponent(panelId)}/send`, { text });
     $("pText").value = "";
@@ -754,6 +765,90 @@ async function sendText() {
   }
 }
 $("pSend").addEventListener("click", sendText);
+
+// ---- slash command / skill suggestions (like typing "/" in claude) ----
+const skillCache = {}; // session id -> { at, list }
+let skillItems = [], skillSel = 0;
+async function loadSkills(id) {
+  const c = skillCache[id];
+  if (c && Date.now() - c.at < 30000) return c.list;
+  try {
+    const list = await (await api("GET", `/api/sessions/${encodeURIComponent(id)}/skills`)).json();
+    skillCache[id] = { at: Date.now(), list };
+    return list;
+  } catch (e) {
+    $("pErr").textContent = `Cannot load skills: ${e.message}`;
+    return c ? c.list : [];
+  }
+}
+function hideSkills() { skillItems = []; $("pSkillList").hidden = true; }
+function skillsOpen() { return !$("pSkillList").hidden; }
+function renderSkills() {
+  const box = $("pSkillList");
+  box.replaceChildren();
+  if (!skillItems.length) {
+    const d = document.createElement("div");
+    d.className = "sk-empty";
+    d.textContent = "No matching skills";
+    box.append(d);
+  }
+  skillItems.forEach((s, i) => {
+    const row = document.createElement("div");
+    row.className = "sk" + (i === skillSel ? " sel" : "");
+    row.setAttribute("role", "option");
+    const name = document.createElement("span"); name.className = "sk-name"; name.textContent = "/" + s.name;
+    const desc = document.createElement("span"); desc.className = "sk-desc"; desc.textContent = s.description; desc.title = s.description;
+    const src = document.createElement("span"); src.className = "sk-src"; src.textContent = s.source;
+    row.append(name, desc, src);
+    // mousedown (not click) so the textarea keeps focus.
+    row.addEventListener("mousedown", (e) => { e.preventDefault(); pickSkill(i); });
+    box.append(row);
+  });
+  box.hidden = false;
+  box.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+}
+async function updateSkills() {
+  const m = /^[\/／](\S*)$/.exec($("pText").value);
+  if (!m || !panelId) return hideSkills();
+  const id = panelId, q = m[1].toLowerCase();
+  const list = await loadSkills(id);
+  if (id !== panelId || !/^[\/／](\S*)$/.test($("pText").value)) return;
+  // Name matches first (prefix before substring), then description matches.
+  const rank = (s) => { const n = s.name.toLowerCase(); return n.startsWith(q) ? 0 : n.includes(q) ? 1 : s.description.toLowerCase().includes(q) ? 2 : 3; };
+  skillItems = list.map((s) => [rank(s), s]).filter(([r]) => r < 3).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
+  skillSel = 0;
+  renderSkills();
+}
+function pickSkill(i) {
+  const s = skillItems[i];
+  if (!s) return;
+  $("pText").value = `/${s.name} `;
+  hideSkills();
+  $("pText").focus();
+}
+$("pText").addEventListener("input", updateSkills);
+$("pText").addEventListener("blur", () => setTimeout(hideSkills, 100));
+$("pSkills").addEventListener("click", () => {
+  if (skillsOpen()) { hideSkills(); return; }
+  $("pText").value = "/";
+  $("pText").focus();
+  updateSkills();
+});
+$("pText").addEventListener("keydown", (e) => {
+  if (!skillsOpen() || e.isComposing) return;
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    if (skillItems.length) { skillSel = (skillSel + (e.key === "ArrowDown" ? 1 : skillItems.length - 1)) % skillItems.length; renderSkills(); }
+  } else if ((e.key === "Tab" && !e.shiftKey) || (e.key === "Enter" && !e.ctrlKey && !e.metaKey && skillItems.length)) {
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    pickSkill(skillSel);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    hideSkills();
+  }
+});
 $("pText").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); sendText(); }
   if (e.key === "Tab" && !e.shiftKey && !e.isComposing && !$("pText").value && useSuggestion()) e.preventDefault();

@@ -81,6 +81,7 @@ func (c *controller) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/{id}/stop", c.handleStop)
 	mux.HandleFunc("GET /api/sessions/{id}/screen", c.handleScreen)
 	mux.HandleFunc("POST /api/sessions/{id}/resize", c.handleResize)
+	mux.HandleFunc("GET /api/sessions/{id}/skills", c.handleSkills)
 }
 
 // logEvent records a dashboard action; actions from the remote listener are
