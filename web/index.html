@@ -326,6 +326,12 @@ let prevStatus = new Map();
 let firstLoad = true;
 let authError = false;
 let panelId = null;
+const drafts = new Map(); // per-session unsent text
+function saveDraft() {
+  if (!panelId) return;
+  const v = $("pText").value;
+  if (v) drafts.set(panelId, v); else drafts.delete(panelId);
+}
 let screenTimer = null;
 let historyLines = 0; // scrollback lines to include in the screen capture
 
@@ -602,7 +608,7 @@ $("main").addEventListener("click", (e) => {
 
 // ---- control panel ----
 function openPanel(id) {
-  if (panelId !== id) { $("pText").value = ""; $("screen").textContent = ""; setSuggestion(""); hideSkills(); }
+  if (panelId !== id) { saveDraft(); $("pText").value = drafts.get(id) || ""; $("screen").textContent = ""; setSuggestion(""); hideSkills(); }
   panelId = id;
   $("panel").hidden = false;
   document.body.classList.add("panel-open");
@@ -614,6 +620,7 @@ function openPanel(id) {
   $("pText").focus();
 }
 function closePanel() {
+  saveDraft();
   panelId = null;
   if ($("lastDlg").open) $("lastDlg").close();
   clearInterval(screenTimer);
@@ -756,12 +763,14 @@ $("pSugUse").addEventListener("click", useSuggestion);
 async function sendText() {
   const text = $("pText").value;
   if (!panelId || !text.trim()) return;
+  const id = panelId;
   $("pSend").disabled = true;
   $("pErr").textContent = "";
   hideSkills();
   try {
-    await api("POST", `/api/sessions/${encodeURIComponent(panelId)}/send`, { text });
-    $("pText").value = "";
+    await api("POST", `/api/sessions/${encodeURIComponent(id)}/send`, { text });
+    if (panelId === id) $("pText").value = "";
+    drafts.delete(id);
     setTimeout(refreshScreen, 300);
   } catch (e) {
     $("pErr").textContent = e.message;
