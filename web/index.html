@@ -87,6 +87,8 @@ body.panel-open main { margin-right: var(--pw); max-width: none; }
 .badge { background: var(--cb); color: var(--c); font-weight: 700; font-size: 12px; padding: 1px 8px; border-radius: 999px; }
 .meta { color: var(--muted); font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.note { color: var(--c); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#pNote { width: 100%; box-sizing: border-box; font: inherit; font-size: 13px; }
 .label { color: var(--muted); font-size: 11px; letter-spacing: .04em; }
 .box { background: var(--code-bg); border-radius: 6px; padding: 6px 8px; font-size: 12.5px;
   white-space: pre-wrap; word-break: break-word; max-height: 7.5em; overflow: auto; }
@@ -202,6 +204,7 @@ body.remote .pc-only { display: none !important; }
       <button id="pClose" title="Close">✕</button>
     </div>
     <div class="title" id="pTitle"></div>
+    <input id="pNote" maxlength="200" placeholder="📝 Note: what is this agent for? (Enter to save)">
     <div class="row meta" id="pAttach"></div>
     <div class="msg" id="pMsg"></div>
   </div>
@@ -491,6 +494,7 @@ function card(s) {
       <span class="row-end">${costSpan(s)}
       ${s.last_assistant ? `<button class="ld-open" data-act="last" data-id="${esc(s.id)}" title="Show the last response full screen">⛶</button>` : ""}</span>
     </div>
+    ${s.note ? `<div class="note" title="${esc(s.note)}">📝 ${esc(s.note)}</div>` : ""}
     <div class="title" title="${esc(s.first_prompt)}">${esc(s.first_prompt || "(no prompt yet)")}</div>
     ${s.message ? `<div class="msg">${esc(s.message)}</div>` : ""}
     ${activity ? `<div class="title">${activity}</div>` : ""}
@@ -618,7 +622,7 @@ function closePanel() {
   render();
 }
 $("pClose").addEventListener("click", closePanel);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && panelId && document.activeElement !== $("pText") && !$("launchDlg").open && !$("lastDlg").open) closePanel(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && panelId && document.activeElement !== $("pText") && document.activeElement !== $("pNote") && !$("launchDlg").open && !$("lastDlg").open) closePanel(); });
 
 // Full-screen view of the last response.
 let ldFont = Number(store.get("ldFont")) || 14;
@@ -674,6 +678,7 @@ function updatePanel() {
   $("panel").className = `s-${s.status}`;
   $("pBadge").textContent = LABEL[s.status] || s.status;
   $("pTitle").textContent = s.first_prompt || "(no prompt yet)";
+  if (document.activeElement !== $("pNote")) $("pNote").value = s.note || "";
   $("pMsg").innerHTML = s.message ? esc(s.message)
     : s.status === "subagents" ? esc(`Waiting for ${subagentCount(s)} to finish: ${(s.subagents || []).map((a) => a.description || a.type || a.id).join(", ")}`)
     : s.status === "scheduled" ? `⏰ ${wakeText(s)}${s.wake_reason ? `: ${esc(s.wake_reason)}` : ""}` : "";
@@ -834,6 +839,15 @@ $("pSkills").addEventListener("click", () => {
   $("pText").focus();
   updateSkills();
 });
+const saveNote = () => {
+  if (!panelId) return;
+  const s = sessions.find((x) => x.id === panelId);
+  if (s && (s.note || "") === $("pNote").value.trim()) return;
+  api("POST", `/api/sessions/${encodeURIComponent(panelId)}/note`, { note: $("pNote").value }).catch((e) => alert(e.message));
+};
+$("pNote").addEventListener("change", saveNote);
+$("pNote").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { saveNote(); $("pNote").blur(); } });
+
 $("pText").addEventListener("keydown", (e) => {
   if (!skillsOpen() || e.isComposing) return;
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {

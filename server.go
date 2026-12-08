@@ -81,6 +81,7 @@ type Session struct {
 	Launched        bool       `json:"launched,omitempty"`
 	Status          string     `json:"status"`
 	FirstPrompt     string     `json:"first_prompt,omitempty"`
+	Note            string     `json:"note,omitempty"` // free-form memo set from the dashboard
 	LastPrompt      string     `json:"last_prompt,omitempty"`
 	Tool            string     `json:"tool,omitempty"`
 	ToolDetail      string     `json:"tool_detail,omitempty"`
@@ -553,6 +554,23 @@ func (s *Store) logEvent(id, name, detail string) {
 		s.addEventLocked(sess, Event{Time: time.Now(), Name: name, Detail: detail})
 		s.changedLocked()
 	}
+}
+
+// setNote sets the memo shown on the session's card. It reports whether the
+// session exists.
+func (s *Store) setNote(id, note string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	if !ok {
+		return false
+	}
+	note = truncate(note, 200)
+	if sess.Note != note {
+		sess.Note = note
+		s.changedLocked()
+	}
+	return true
 }
 
 func (s *Store) loadTmuxSessionName(id, sock, pane string) {

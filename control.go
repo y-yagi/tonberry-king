@@ -79,6 +79,7 @@ func (c *controller) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/{id}/send", c.handleSend)
 	mux.HandleFunc("POST /api/sessions/{id}/keys", c.handleKeys)
 	mux.HandleFunc("POST /api/sessions/{id}/stop", c.handleStop)
+	mux.HandleFunc("POST /api/sessions/{id}/note", c.handleNote)
 	mux.HandleFunc("GET /api/sessions/{id}/screen", c.handleScreen)
 	mux.HandleFunc("POST /api/sessions/{id}/resize", c.handleResize)
 	mux.HandleFunc("GET /api/sessions/{id}/skills", c.handleSkills)
@@ -265,6 +266,22 @@ func (c *controller) handleKeys(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.logEvent(sess.ID, "WebKeys", strings.Join(req.Keys, " "))
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleNote sets the memo that tells sessions apart on the dashboard.
+func (c *controller) handleNote(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Note string `json:"note"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if !c.store.setNote(r.PathValue("id"), req.Note) {
+		fail(w, http.StatusNotFound, errors.New("session not found"))
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
