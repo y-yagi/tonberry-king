@@ -268,6 +268,8 @@ body.remote .pc-only { display: none !important; }
     <div class="row">
       <button class="primary" id="pSend">Send</button>
       <button id="pSkillAll" title="Browse, search and copy skill names">Skill list</button>
+      <button id="pImage" title="Attach a screenshot (you can also paste an image into the input)">Image</button>
+      <input type="file" id="pImageFile" accept="image/png,image/jpeg,image/gif,image/webp" hidden>
       <span class="hint">If Claude is busy, the message is queued as the next instruction</span>
       <span class="spacer"></span>
       <button id="pInterrupt">Interrupt (Esc)</button>
@@ -383,11 +385,12 @@ store.remove("lastArgs"); // no longer remembered; drop any value saved by older
 })();
 const token = () => store.get("token") || "";
 
-async function api(method, path, body) {
+// body is JSON-encoded unless rawType is given (then it is sent as is, e.g. a Blob).
+async function api(method, path, body, rawType) {
   const res = await fetch(path, {
     method,
-    headers: { "X-Tonberry-Token": token(), ...(body ? { "Content-Type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
+    headers: { "X-Tonberry-Token": token(), ...(body ? { "Content-Type": rawType || "application/json" } : {}) },
+    body: body ? (rawType ? body : JSON.stringify(body)) : undefined,
   });
   if (res.status === 401) { authError = true; render(); }
   if (!res.ok) {
@@ -807,6 +810,36 @@ async function sendText() {
   }
 }
 $("pSend").addEventListener("click", sendText);
+
+// ---- screenshots: upload, then reference the saved file as @/path in the input ----
+async function attachImage(file) {
+  if (!panelId || !file) return;
+  const id = panelId;
+  $("pErr").textContent = "";
+  try {
+    const res = await api("POST", `/api/sessions/${encodeURIComponent(id)}/image`, file, file.type);
+    const { path } = await res.json();
+    if (panelId !== id) return;
+    const ta = $("pText");
+    const ref = `@${path} `;
+    const pos = ta.selectionStart ?? ta.value.length;
+    ta.value = ta.value.slice(0, pos) + ref + ta.value.slice(ta.selectionEnd ?? pos);
+    ta.selectionStart = ta.selectionEnd = pos + ref.length;
+    ta.focus();
+  } catch (e) {
+    $("pErr").textContent = `Cannot attach image: ${e.message}`;
+  }
+}
+$("pImage").addEventListener("click", () => $("pImageFile").click());
+$("pImageFile").addEventListener("change", (e) => { attachImage(e.target.files[0]); e.target.value = ""; });
+$("pText").addEventListener("paste", (e) => {
+  const cd = e.clipboardData;
+  if (!cd) return;
+  // Screenshots usually arrive as files; some browsers only expose them via items.
+  const f = [...cd.files, ...[...cd.items].map((i) => i.kind === "file" ? i.getAsFile() : null)]
+    .find((f) => f && f.type.startsWith("image/"));
+  if (f) { e.preventDefault(); attachImage(f); }
+});
 
 // ---- slash command / skill suggestions (like typing "/" in claude) ----
 const skillCache = {}; // session id -> { at, list }

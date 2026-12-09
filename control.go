@@ -80,6 +80,7 @@ func (c *controller) routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sessions/{id}/keys", c.handleKeys)
 	mux.HandleFunc("POST /api/sessions/{id}/stop", c.handleStop)
 	mux.HandleFunc("POST /api/sessions/{id}/note", c.handleNote)
+	mux.HandleFunc("POST /api/sessions/{id}/image", c.handleImage)
 	mux.HandleFunc("GET /api/sessions/{id}/screen", c.handleScreen)
 	mux.HandleFunc("POST /api/sessions/{id}/resize", c.handleResize)
 	mux.HandleFunc("GET /api/sessions/{id}/skills", c.handleSkills)
@@ -423,4 +424,67 @@ func (c *controller) handleResize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// maxImageBytes caps an uploaded screenshot.
+const maxImageBytes = 10 << 20
+
+// imageTypes maps the accepted Content-Type values to file extensions.
+var imageTypes = map[string]string{
+	"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp",
+}
+
+func imageDir() string { return filepath.Join(stateDir(), "images") }
+
+// pruneImages removes uploaded images older than maxAge.
+func pruneImages(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > maxAge {
+			os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// handleImage stores an uploaded screenshot on disk and returns its absolute
+// path, which the dashboard inserts into the instruction as an @-reference so
+// Claude Code reads the image.
+func (c *controller) handleImage(w http.ResponseWriter, r *http.Request) {
+	sess, ok := c.target(w, r)
+	if !ok || !c.requirePane(w, sess) {
+		return
+	}
+	ct, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+	ext, ok := imageTypes[strings.TrimSpace(strings.ToLower(ct))]
+	if !ok {
+		fail(w, http.StatusUnsupportedMediaType, errors.New("image must be png, jpeg, gif or webp"))
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxImageBytes+1))
+	if err != nil {
+		fail(w, http.StatusBadRequest, err)
+		return
+	}
+	if len(data) == 0 || len(data) > maxImageBytes {
+		fail(w, http.StatusRequestEntityTooLarge, fmt.Errorf("image must be 1 byte to %d MB", maxImageBytes>>20))
+		return
+	}
+	dir := imageDir()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	pruneImages(dir, 7*24*time.Hour)
+	rb := make([]byte, 8)
+	rand.Read(rb)
+	path := filepath.Join(dir, time.Now().Format("20060102-150405")+"-"+hex.EncodeToString(rb)+ext)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
+	}
+	c.logEvent(sess.ID, "WebImage", filepath.Base(path))
+	writeJSON(w, http.StatusOK, map[string]string{"path": path})
 }
