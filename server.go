@@ -872,6 +872,10 @@ type serveConfig struct {
 	remoteAddr, remoteHost string
 }
 
+// planUsageSource is shared by the PC and remote listeners so they make one
+// request between them.
+var planUsageSource = newPlanUsageFetcher()
+
 // newMux builds the routes. The remote mux does not register the routes the
 // phone must not use (launch, delete, clear-ended, hook) at all, so they
 // cannot be reached through it however the request is crafted.
@@ -891,6 +895,10 @@ func newMux(store *Store, ctl *controller, remote bool, stillAuthorized func(*ht
 
 	mux.HandleFunc("GET /api/info", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"remote": remote})
+	})
+
+	mux.HandleFunc("GET /api/usage", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, planUsageSource.get(r.Context(), time.Now()))
 	})
 
 	mux.HandleFunc("GET /api/sessions", func(w http.ResponseWriter, r *http.Request) {

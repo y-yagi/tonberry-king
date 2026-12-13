@@ -1,0 +1,192 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+// Plan usage: how much of the Claude plan's rate limits (the 5-hour session
+// and the week) is used, as `/usage` in Claude Code shows it. It is read from
+// the OAuth usage endpoint with the token Claude Code keeps in
+// ~/.claude/.credentials.json. The endpoint is not documented, so any change
+// to it only makes the usage unavailable.
+
+const (
+	planUsageURL      = "https://api.anthropic.com/api/oauth/usage"
+	planUsageTTL      = 60 * time.Second
+	planUsageErrorTTL = 5 * time.Minute
+)
+
+type usageLimit struct {
+	Percent  float64 `json:"percent"`
+	ResetsAt string  `json:"resets_at,omitempty"`
+}
+
+type planUsage struct {
+	Session *usageLimit `json:"session,omitempty"`
+	Weekly  *usageLimit `json:"weekly,omitempty"`
+	// Per-model weekly limits, present only on plans that have them.
+	WeeklyOpus   *usageLimit `json:"weekly_opus,omitempty"`
+	WeeklySonnet *usageLimit `json:"weekly_sonnet,omitempty"`
+	Warning      float64     `json:"warning,omitempty"`
+	Critical     float64     `json:"critical,omitempty"`
+	FetchedAt    time.Time   `json:"fetched_at"`
+	Error        string      `json:"error,omitempty"`
+}
+
+type planUsageFetcher struct {
+	url       string
+	credsPath string
+	client    *http.Client
+
+	mu      sync.Mutex
+	cached  *planUsage
+	expires time.Time
+}
+
+func newPlanUsageFetcher() *planUsageFetcher {
+	return &planUsageFetcher{url: planUsageURL, credsPath: claudeCredentialsPath(), client: &http.Client{Timeout: 10 * time.Second}}
+}
+
+func claudeCredentialsPath() string {
+	dir := os.Getenv("CLAUDE_CONFIG_DIR")
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".claude")
+	}
+	return filepath.Join(dir, ".credentials.json")
+}
+
+// get returns the cached usage, fetching it again once the cache expires.
+// The lock is held while fetching so concurrent callers make one request.
+func (f *planUsageFetcher) get(ctx context.Context, now time.Time) planUsage {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.cached != nil && now.Before(f.expires) {
+		return *f.cached
+	}
+	u, err := f.fetch(ctx)
+	u.FetchedAt = now
+	ttl := planUsageTTL
+	if err != nil {
+		u = planUsage{FetchedAt: now, Error: err.Error()}
+		ttl = planUsageErrorTTL
+		if f.cached != nil && f.cached.Error == "" {
+			// Keep showing the last good numbers, with the error alongside.
+			u = *f.cached
+			u.Error = err.Error()
+			ttl = planUsageTTL
+		}
+	}
+	f.cached = &u
+	f.expires = now.Add(ttl)
+	return u
+}
+
+func (f *planUsageFetcher) accessToken() (string, error) {
+	b, err := os.ReadFile(f.credsPath)
+	if err != nil {
+		return "", errors.New("no Claude credentials file")
+	}
+	var c struct {
+		OAuth struct {
+			AccessToken string `json:"accessToken"`
+			ExpiresAt   int64  `json:"expiresAt"`
+		} `json:"claudeAiOauth"`
+	}
+	if err := json.Unmarshal(b, &c); err != nil || c.OAuth.AccessToken == "" {
+		return "", errors.New("no Claude OAuth token")
+	}
+	// Claude Code refreshes the token itself; we never do.
+	if c.OAuth.ExpiresAt > 0 && time.Now().UnixMilli() >= c.OAuth.ExpiresAt {
+		return "", errors.New("Claude OAuth token expired (start Claude Code to refresh it)")
+	}
+	return c.OAuth.AccessToken, nil
+}
+
+func (f *planUsageFetcher) fetch(ctx context.Context) (planUsage, error) {
+	tok, err := f.accessToken()
+	if err != nil {
+		return planUsage{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.url, nil)
+	if err != nil {
+		return planUsage{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	res, err := f.client.Do(req)
+	if err != nil {
+		return planUsage{}, errors.New("usage request failed")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return planUsage{}, fmt.Errorf("usage request: HTTP %d", res.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return planUsage{}, errors.New("usage request failed")
+	}
+	return parsePlanUsage(body)
+}
+
+type rawLimit struct {
+	Utilization        *float64 `json:"utilization"`
+	UtilizationPrecise *float64 `json:"utilization_precise"`
+	ResetsAt           string   `json:"resets_at"`
+}
+
+func (r *rawLimit) limit() *usageLimit {
+	if r == nil {
+		return nil
+	}
+	p := r.UtilizationPrecise
+	if p == nil {
+		p = r.Utilization
+	}
+	if p == nil {
+		return nil
+	}
+	return &usageLimit{Percent: *p, ResetsAt: r.ResetsAt}
+}
+
+func parsePlanUsage(body []byte) (planUsage, error) {
+	var raw struct {
+		FiveHour     *rawLimit `json:"five_hour"`
+		SevenDay     *rawLimit `json:"seven_day"`
+		SevenDayOpus *rawLimit `json:"seven_day_opus"`
+		SevenDaySonn *rawLimit `json:"seven_day_sonnet"`
+		Meter        *struct {
+			Warning  float64 `json:"warning"`
+			Critical float64 `json:"critical"`
+		} `json:"meter"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return planUsage{}, errors.New("unexpected usage response")
+	}
+	u := planUsage{
+		Session:      raw.FiveHour.limit(),
+		Weekly:       raw.SevenDay.limit(),
+		WeeklyOpus:   raw.SevenDayOpus.limit(),
+		WeeklySonnet: raw.SevenDaySonn.limit(),
+		Warning:      75,
+		Critical:     90,
+	}
+	if raw.Meter != nil && raw.Meter.Warning > 0 && raw.Meter.Critical > 0 {
+		u.Warning, u.Critical = raw.Meter.Warning, raw.Meter.Critical
+	}
+	if u.Session == nil && u.Weekly == nil {
+		return planUsage{}, errors.New("no usage limits in response")
+	}
+	return u, nil
+}

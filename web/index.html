@@ -50,6 +50,17 @@ header h1 img { width: 24px; height: 24px; border-radius: 6px; }
 .counts { display: flex; gap: 8px; flex-wrap: wrap; }
 .count { padding: 2px 10px; border-radius: 999px; font-weight: 600; font-size: 13px; background: var(--cb); color: var(--c); }
 .spacer { flex: 1; }
+/* Plan usage (the 5-hour session and weekly limits). */
+.usage { display: flex; gap: 12px; align-items: center; font-size: 12px; color: var(--muted); cursor: default; }
+.usage[hidden] { display: none; }
+.usage .lim { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.usage .bar { width: 48px; height: 6px; border-radius: 3px; background: var(--border); overflow: hidden; }
+.usage .bar i { display: block; height: 100%; background: var(--run); }
+.usage .lim.warn .bar i { background: var(--start); }
+.usage .lim.crit .bar i { background: var(--danger); }
+.usage .lim.crit .pct { color: var(--danger); font-weight: 600; }
+.usage .pct { color: var(--text); font-variant-numeric: tabular-nums; }
+.usage .stale { color: var(--perm); }
 .controls { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; }
 button { font: inherit; font-size: 12px; padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border);
   background: var(--panel); color: var(--text); cursor: pointer; white-space: nowrap; }
@@ -197,6 +208,7 @@ body.remote .pc-only { display: none !important; }
 <header id="header">
   <h1><img src="icon-192.png" alt="">Tonberry King</h1>
   <div class="counts" id="counts"></div>
+  <div class="usage" id="usage" hidden></div>
   <div class="spacer"></div>
   <div class="controls">
     <button class="primary pc-only" id="launchBtn">+ Launch</button>
@@ -1190,6 +1202,29 @@ $("launchForm").addEventListener("submit", async (e) => {
     $("lSubmit").disabled = false;
   }
 });
+
+// ---- plan usage ----
+function usageLimit(label, l, u) {
+  if (!l) return "";
+  const p = Math.max(0, Math.min(100, l.percent));
+  const cls = p >= (u.critical || 90) ? " crit" : p >= (u.warning || 75) ? " warn" : "";
+  const reset = l.resets_at ? `resets ${until(l.resets_at)} (${new Date(l.resets_at).toLocaleString()})` : "";
+  return `<span class="lim${cls}" title="${esc(`${label}: ${l.percent.toFixed(1)}% used${reset ? `, ${reset}` : ""}`)}">` +
+    `${label} <span class="bar"><i style="width:${p}%"></i></span><span class="pct">${Math.round(l.percent)}%</span></span>`;
+}
+async function loadUsage() {
+  const el = $("usage");
+  let u;
+  try { u = await (await api("GET", "/api/usage")).json(); } catch { return; }
+  const html = usageLimit("Session", u.session, u) + usageLimit("Week", u.weekly, u) +
+    usageLimit("Opus wk", u.weekly_opus, u) + usageLimit("Sonnet wk", u.weekly_sonnet, u);
+  if (!html) { el.hidden = true; return; }
+  el.innerHTML = html + (u.error ? `<span class="stale" title="${esc(u.error)}">⚠</span>` : "");
+  el.hidden = false;
+}
+loadUsage();
+setInterval(loadUsage, 60000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadUsage(); });
 
 // ---- live updates ----
 async function loadInfo() {
