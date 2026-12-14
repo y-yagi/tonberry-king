@@ -112,6 +112,25 @@ func scanClaudeDir(claudeDir, prefix, source string) []Skill {
 		scanCommandDir(filepath.Join(claudeDir, "commands"), prefix, source)...)
 }
 
+// builtinSkills are bundled in the claude binary, so no file on disk
+// describes them. They come last so a same-named user skill wins.
+var builtinSkills = []Skill{
+	{Name: "code-review", Description: "Review the current diff, or a PR number/branch/path, for correctness bugs"},
+	{Name: "simplify", Description: "Review the changed code for reuse, simplification and efficiency, then apply the fixes"},
+	{Name: "security-review", Description: "Complete a security review of the pending changes on the current branch"},
+	{Name: "init", Description: "Initialize a new CLAUDE.md file with codebase documentation"},
+	{Name: "loop", Description: "Run a prompt or slash command on a recurring interval"},
+	{Name: "schedule", Description: "Create, update, list or run cloud scheduled tasks"},
+	{Name: "run", Description: "Launch and drive this project's app to see a change working"},
+	{Name: "update-config", Description: "Configure the Claude Code harness via settings.json (hooks, permissions, env vars)"},
+	{Name: "keybindings-help", Description: "Customize keyboard shortcuts in ~/.claude/keybindings.json"},
+	{Name: "fewer-permission-prompts", Description: "Add a prioritized allowlist to project settings to reduce permission prompts"},
+	{Name: "claude-api", Description: "Reference for the Claude API / Anthropic SDK"},
+	{Name: "plugin-authoring", Description: "Make a mod: a theme, panel, status line, slash command or hook"},
+	{Name: "ship", Description: "Commit, push, open a pull request and watch it until merged"},
+	{Name: "steward", Description: "Watch this branch's pull request and handle conflicts, CI failures and review comments"},
+}
+
 // listSkills gathers the user's, the project's and the installed plugins'
 // skills and commands for a session working in cwd.
 func listSkills(home, cwd string) []Skill {
@@ -137,6 +156,11 @@ func listSkills(home, cwd string) []Skill {
 			root := entries[len(entries)-1].InstallPath
 			out = append(out, scanClaudeDir(root, plugin+":", "plugin")...)
 		}
+	}
+
+	for _, b := range builtinSkills {
+		b.Source = "builtin"
+		out = append(out, b)
 	}
 
 	seen := map[string]bool{}

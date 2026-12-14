@@ -43,6 +43,9 @@ func TestListSkills(t *testing.T) {
 
 	got := map[string]Skill{}
 	for _, s := range listSkills(home, proj) {
+		if s.Source == "builtin" {
+			continue
+		}
 		got[s.Name] = s
 	}
 	want := map[string]string{"alpha": "user", "team:deploy": "user", "beta": "project", "cool:gamma": "plugin"}
@@ -57,4 +60,13 @@ func TestListSkills(t *testing.T) {
 	if len(got) != len(want) {
 		t.Errorf("got %d skills, want %d: %v", len(got), len(want), got)
 	}
+}
+
+func TestListSkillsIncludesBuiltin(t *testing.T) {
+	for _, s := range listSkills(t.TempDir(), "") {
+		if s.Name == "code-review" && s.Source == "builtin" {
+			return
+		}
+	}
+	t.Error("code-review not listed")
 }
