@@ -155,8 +155,9 @@ func (c *controller) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	}
 	name := "tk-" + base + "-" + hex.EncodeToString(rb)
 
-	args := []string{"new-session", "-d", "-P", "-F", "#{pane_id}\t#{socket_path}",
-		"-s", name, "-c", dir, "-x", "200", "-y", "50", bin}
+	args := historyLimitArgs()
+	args = append(args, "new-session", "-d", "-P", "-F", "#{pane_id}\t#{socket_path}",
+		"-s", name, "-c", dir, "-x", "200", "-y", "50", bin)
 	args = append(args, strings.Fields(req.Args)...)
 	if p := strings.TrimSpace(req.Prompt); p != "" {
 		args = append(args, "--", p)
@@ -341,8 +342,21 @@ func (c *controller) handleStop(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// maxScreenHistory caps how many scrollback lines /screen returns.
-const maxScreenHistory = 10000
+// maxScreenHistory caps how many scrollback lines /screen returns. Launched
+// sessions get a tmux history-limit of at least this, so the lines exist.
+const maxScreenHistory = 50000
+
+// historyLimitArgs returns a tmux command (ending in ";") that raises the global
+// history-limit to maxScreenHistory before new-session, since a pane's scrollback
+// size is fixed when it is created. It never lowers a larger user setting.
+func historyLimitArgs() []string {
+	if cur, err := tmuxOutput("", nil, "show-options", "-gv", "history-limit"); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(cur)); err == nil && n >= maxScreenHistory {
+			return nil
+		}
+	}
+	return []string{"set-option", "-g", "history-limit", strconv.Itoa(maxScreenHistory), ";"}
+}
 
 func (c *controller) handleScreen(w http.ResponseWriter, r *http.Request) {
 	sess, ok := c.target(w, r)
