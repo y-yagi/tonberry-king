@@ -1219,8 +1219,10 @@ async function loadUsage() {
   try { u = await (await api("GET", "/api/usage")).json(); } catch { return; }
   const html = usageLimit("Session", u.session, u) + usageLimit("Week", u.weekly, u) +
     usageLimit("Opus wk", u.weekly_opus, u) + usageLimit("Sonnet wk", u.weekly_sonnet, u);
-  if (!html) { el.hidden = true; return; }
-  el.innerHTML = html + (u.error ? `<span class="stale" title="${esc(u.error)}">⚠</span>` : "");
+  if (!html && !u.error) { el.hidden = true; return; }
+  const why = u.error ? u.error + (u.retry_at ? `; retrying ${until(u.retry_at)} (${hhmmss(u.retry_at)})` : "") : "";
+  // With no numbers to show, the error still shows, so the usage does not just vanish.
+  el.innerHTML = html + (u.error ? `<span class="stale" title="${esc(why)}">${html ? "⚠" : "Usage ⚠"}</span>` : "");
   el.hidden = false;
 }
 loadUsage();

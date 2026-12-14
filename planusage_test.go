@@ -104,3 +104,94 @@ func TestPlanUsageFetcherExpiredToken(t *testing.T) {
 		t.Errorf("usage = %+v", u)
 	}
 }
+
+func TestPlanUsageFetcherRetriesSoonAfterStartFailure(t *testing.T) {
+	fail := true
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Write([]byte(sampleUsage))
+	}))
+	defer srv.Close()
+
+	f := &planUsageFetcher{url: srv.URL, credsPath: writeCreds(t, 0), client: srv.Client()}
+	now := time.Now()
+	u := f.get(context.Background(), now)
+	if u.Error == "" || u.RetryAt == nil || !u.RetryAt.Equal(now.Add(planUsageRetryMin)) {
+		t.Fatalf("usage = %+v", u)
+	}
+	f.get(context.Background(), now.Add(planUsageRetryMin-time.Second))
+	if calls != 1 {
+		t.Errorf("calls = %d, want 1 before the retry", calls)
+	}
+	// The second failure in a row waits twice as long.
+	u = f.get(context.Background(), now.Add(planUsageRetryMin))
+	if calls != 2 || u.RetryAt == nil || !u.RetryAt.Equal(now.Add(3*planUsageRetryMin)) {
+		t.Errorf("calls = %d, usage = %+v", calls, u)
+	}
+	fail = false
+	u = f.get(context.Background(), now.Add(3*planUsageRetryMin))
+	if u.Error != "" || u.RetryAt != nil || u.Session == nil || f.failures != 0 {
+		t.Errorf("usage = %+v, failures = %d", u, f.failures)
+	}
+}
+
+func TestPlanUsageFetcherHonorsRetryAfter(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "600")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+
+	f := &planUsageFetcher{url: srv.URL, credsPath: writeCreds(t, 0), client: srv.Client()}
+	now := time.Now()
+	u := f.get(context.Background(), now)
+	if u.Error == "" || u.RetryAt == nil || !u.RetryAt.Equal(now.Add(10*time.Minute)) {
+		t.Errorf("usage = %+v", u)
+	}
+}
+
+func TestPlanUsageFetcherKeepsLastGoodOverFailures(t *testing.T) {
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fail {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		w.Write([]byte(sampleUsage))
+	}))
+	defer srv.Close()
+
+	f := &planUsageFetcher{url: srv.URL, credsPath: writeCreds(t, 0), client: srv.Client()}
+	now := time.Now()
+	f.get(context.Background(), now)
+	fail = true
+	f.get(context.Background(), now.Add(2*time.Minute))
+	u := f.get(context.Background(), now.Add(10*time.Minute))
+	if u.Error == "" || u.Session == nil || u.Session.Percent != 7.2 {
+		t.Errorf("usage = %+v", u)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		v    string
+		want time.Duration
+	}{
+		{"", 0},
+		{"120", 2 * time.Minute},
+		{"-5", 0},
+		{"soon", 0},
+		{now.Add(90 * time.Second).Format(http.TimeFormat), 90 * time.Second},
+		{now.Add(-time.Minute).Format(http.TimeFormat), 0},
+	} {
+		if got := parseRetryAfter(c.v, now); got != c.want {
+			t.Errorf("parseRetryAfter(%q) = %v, want %v", c.v, got, c.want)
+		}
+	}
+}

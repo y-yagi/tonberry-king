@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -20,9 +21,15 @@ import (
 // to it only makes the usage unavailable.
 
 const (
-	planUsageURL      = "https://api.anthropic.com/api/oauth/usage"
-	planUsageTTL      = 60 * time.Second
-	planUsageErrorTTL = 5 * time.Minute
+	planUsageURL = "https://api.anthropic.com/api/oauth/usage"
+	planUsageTTL = 60 * time.Second
+	// After a failure the next try waits planUsageRetryMin, doubling with each
+	// failure in a row up to planUsageRetryMax, so a failure right after start
+	// is retried soon. A Retry-After from the server is waited out in full, up
+	// to planUsageRetryAfterMax.
+	planUsageRetryMin      = 30 * time.Second
+	planUsageRetryMax      = 5 * time.Minute
+	planUsageRetryAfterMax = 30 * time.Minute
 )
 
 type usageLimit struct {
@@ -40,16 +47,27 @@ type planUsage struct {
 	Critical     float64     `json:"critical,omitempty"`
 	FetchedAt    time.Time   `json:"fetched_at"`
 	Error        string      `json:"error,omitempty"`
+	// RetryAt is when the next fetch is tried, set only with Error.
+	RetryAt *time.Time `json:"retry_at,omitempty"`
 }
+
+// retryAfterError is a failed request whose response said how long to wait.
+type retryAfterError struct {
+	msg   string
+	after time.Duration
+}
+
+func (e *retryAfterError) Error() string { return e.msg }
 
 type planUsageFetcher struct {
 	url       string
 	credsPath string
 	client    *http.Client
 
-	mu      sync.Mutex
-	cached  *planUsage
-	expires time.Time
+	mu       sync.Mutex
+	cached   *planUsage
+	expires  time.Time
+	failures int // failed fetches in a row
 }
 
 func newPlanUsageFetcher() *planUsageFetcher {
@@ -77,18 +95,54 @@ func (f *planUsageFetcher) get(ctx context.Context, now time.Time) planUsage {
 	u.FetchedAt = now
 	ttl := planUsageTTL
 	if err != nil {
-		u = planUsage{FetchedAt: now, Error: err.Error()}
-		ttl = planUsageErrorTTL
-		if f.cached != nil && f.cached.Error == "" {
-			// Keep showing the last good numbers, with the error alongside.
+		f.failures++
+		ttl = retryDelay(err, f.failures)
+		retryAt := now.Add(ttl)
+		u = planUsage{FetchedAt: now, Error: err.Error(), RetryAt: &retryAt}
+		if f.cached != nil && (f.cached.Session != nil || f.cached.Weekly != nil) {
+			// Keep showing the last good numbers, with the error alongside,
+			// however many failures follow them.
 			u = *f.cached
 			u.Error = err.Error()
-			ttl = planUsageTTL
+			u.RetryAt = &retryAt
 		}
+	} else {
+		f.failures = 0
 	}
 	f.cached = &u
 	f.expires = now.Add(ttl)
 	return u
+}
+
+// retryDelay is how long to wait after the failures-th failure in a row.
+func retryDelay(err error, failures int) time.Duration {
+	d := planUsageRetryMin
+	for i := 1; i < failures && d < planUsageRetryMax; i++ {
+		d *= 2
+	}
+	d = min(d, planUsageRetryMax)
+	var ra *retryAfterError
+	if errors.As(err, &ra) && ra.after > d {
+		d = min(ra.after, planUsageRetryAfterMax)
+	}
+	return d
+}
+
+// parseRetryAfter reads a Retry-After header: seconds or an HTTP date.
+func parseRetryAfter(v string, now time.Time) time.Duration {
+	if v == "" {
+		return 0
+	}
+	if n, err := strconv.Atoi(v); err == nil {
+		if n < 0 {
+			return 0
+		}
+		return time.Duration(n) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil && t.After(now) {
+		return t.Sub(now)
+	}
+	return 0
 }
 
 func (f *planUsageFetcher) accessToken() (string, error) {
@@ -131,7 +185,11 @@ func (f *planUsageFetcher) fetch(ctx context.Context) (planUsage, error) {
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return planUsage{}, fmt.Errorf("usage request: HTTP %d", res.StatusCode)
+		msg := fmt.Sprintf("usage request: HTTP %d", res.StatusCode)
+		if res.StatusCode == http.StatusTooManyRequests {
+			msg = "usage request: rate limited (HTTP 429)"
+		}
+		return planUsage{}, &retryAfterError{msg: msg, after: parseRetryAfter(res.Header.Get("Retry-After"), time.Now())}
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {
