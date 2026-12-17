@@ -23,14 +23,19 @@ import (
 
 const (
 	planUsageURL = "https://api.anthropic.com/api/oauth/usage"
-	planUsageTTL = 60 * time.Second
+	// The endpoint is rate limited per account, and Claude Code itself reads
+	// it with the same token, so it is read sparingly: the numbers move slowly
+	// enough that a few minutes old is fine.
+	planUsageTTL = 5 * time.Minute
 	// After a failure the next try waits planUsageRetryMin, doubling with each
 	// failure in a row up to planUsageRetryMax, so a failure right after start
-	// is retried soon. A Retry-After from the server is waited out in full, up
-	// to planUsageRetryAfterMax.
-	planUsageRetryMin      = 30 * time.Second
-	planUsageRetryMax      = 5 * time.Minute
-	planUsageRetryAfterMax = 30 * time.Minute
+	// is retried fairly soon. A rate limit (HTTP 429) waits at least
+	// planUsageRateLimitMin. A Retry-After from the server is waited out in
+	// full, up to planUsageRetryAfterMax.
+	planUsageRetryMin      = 1 * time.Minute
+	planUsageRetryMax      = 15 * time.Minute
+	planUsageRateLimitMin  = 5 * time.Minute
+	planUsageRetryAfterMax = time.Hour
 )
 
 type usageLimit struct {
@@ -59,8 +64,9 @@ type planUsage struct {
 
 // retryAfterError is a failed request whose response said how long to wait.
 type retryAfterError struct {
-	msg   string
-	after time.Duration
+	msg         string
+	after       time.Duration
+	rateLimited bool
 }
 
 func (e *retryAfterError) Error() string { return e.msg }
@@ -128,8 +134,13 @@ func retryDelay(err error, failures int) time.Duration {
 	}
 	d = min(d, planUsageRetryMax)
 	var ra *retryAfterError
-	if errors.As(err, &ra) && ra.after > d {
-		d = min(ra.after, planUsageRetryAfterMax)
+	if errors.As(err, &ra) {
+		if ra.rateLimited {
+			d = max(d, planUsageRateLimitMin)
+		}
+		if ra.after > d {
+			d = min(ra.after, planUsageRetryAfterMax)
+		}
 	}
 	return d
 }
@@ -195,7 +206,11 @@ func (f *planUsageFetcher) fetch(ctx context.Context) (planUsage, error) {
 		if res.StatusCode == http.StatusTooManyRequests {
 			msg = "usage request: rate limited (HTTP 429)"
 		}
-		return planUsage{}, &retryAfterError{msg: msg, after: parseRetryAfter(res.Header.Get("Retry-After"), time.Now())}
+		return planUsage{}, &retryAfterError{
+			msg:         msg,
+			after:       parseRetryAfter(res.Header.Get("Retry-After"), time.Now()),
+			rateLimited: res.StatusCode == http.StatusTooManyRequests,
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if err != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -70,7 +71,7 @@ func TestPlanUsageFetcherCaches(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("calls = %d, want 1 (cached)", calls)
 	}
-	f.get(context.Background(), now.Add(2*time.Minute))
+	f.get(context.Background(), now.Add(planUsageTTL))
 	if calls != 2 {
 		t.Errorf("calls = %d, want 2 after expiry", calls)
 	}
@@ -91,7 +92,7 @@ func TestPlanUsageFetcherKeepsLastGoodOnError(t *testing.T) {
 	now := time.Now()
 	f.get(context.Background(), now)
 	fail = true
-	u := f.get(context.Background(), now.Add(2*time.Minute))
+	u := f.get(context.Background(), now.Add(planUsageTTL))
 	if u.Error == "" || u.Session == nil || u.Session.Percent != 7.2 {
 		t.Errorf("usage = %+v", u)
 	}
@@ -170,8 +171,8 @@ func TestPlanUsageFetcherKeepsLastGoodOverFailures(t *testing.T) {
 	now := time.Now()
 	f.get(context.Background(), now)
 	fail = true
-	f.get(context.Background(), now.Add(2*time.Minute))
-	u := f.get(context.Background(), now.Add(10*time.Minute))
+	f.get(context.Background(), now.Add(planUsageTTL))
+	u := f.get(context.Background(), now.Add(planUsageTTL+planUsageRateLimitMin))
 	if u.Error == "" || u.Session == nil || u.Session.Percent != 7.2 {
 		t.Errorf("usage = %+v", u)
 	}
@@ -204,5 +205,18 @@ func TestParsePlanUsageExtraUsageOnly(t *testing.T) {
 	}
 	if u.Monthly == nil || u.Monthly.Percent != 69.3 || u.Monthly.Detail != "Monthly usage credits: 207.97 / 300.00 USD" {
 		t.Fatalf("unexpected monthly: %+v", u.Monthly)
+	}
+}
+
+func TestRetryDelayRateLimited(t *testing.T) {
+	rl := &retryAfterError{msg: "429", rateLimited: true}
+	if got := retryDelay(rl, 1); got != planUsageRateLimitMin {
+		t.Errorf("first 429 = %v, want %v", got, planUsageRateLimitMin)
+	}
+	if got := retryDelay(rl, 10); got != planUsageRetryMax {
+		t.Errorf("many 429s = %v, want %v", got, planUsageRetryMax)
+	}
+	if got := retryDelay(errors.New("x"), 1); got != planUsageRetryMin {
+		t.Errorf("other failure = %v, want %v", got, planUsageRetryMin)
 	}
 }
