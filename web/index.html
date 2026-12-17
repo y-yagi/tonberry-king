@@ -1022,7 +1022,8 @@ $("sdCopy").addEventListener("click", () => copySd(sdText()));
 $("skDlg").addEventListener("close", () => { if (panelId && !$("panel").hidden) $("pText").focus(); });
 $("pText").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); sendText(); }
-  if (e.key === "Tab" && !e.shiftKey && !e.isComposing && !$("pText").value && useSuggestion()) e.preventDefault();
+  // Tab in an empty input takes the suggestion; with none yet, stay in the input instead of moving focus to Send.
+  if (e.key === "Tab" && !e.shiftKey && !e.isComposing && !$("pText").value) { e.preventDefault(); useSuggestion(); }
 });
 $("pInterrupt").addEventListener("click", () => panelId && runAction("interrupt", panelId));
 $("pExit").addEventListener("click", () => panelId && runAction("exit", panelId));

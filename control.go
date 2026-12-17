@@ -386,9 +386,11 @@ func (c *controller) handleScreen(w http.ResponseWriter, r *http.Request) {
 	io.WriteString(w, strings.TrimRight(out, "\n")+"\n")
 }
 
-// parseSuggestion extracts the prompt suggestion Claude Code shows as dim text
-// in an empty input box ("❯\u00a0" followed by an SGR 2 run). It returns "" when
-// the input box holds typed text or no suggestion is shown.
+// parseSuggestion extracts the prompt suggestion Claude Code shows as dimmed
+// text in an empty input box: "❯\u00a0" followed by a run in SGR 2 (older
+// versions) or in a foreground color such as 38;5;240 (newer versions). Typed
+// text has no styling, so it returns "" when the input box holds typed text or
+// no suggestion is shown.
 func parseSuggestion(styled string) string {
 	const prompt = "❯\u00a0"
 	lines := strings.Split(styled, "\n")
@@ -397,15 +399,28 @@ func parseSuggestion(styled string) string {
 		if idx < 0 {
 			continue
 		}
-		rest := lines[i][idx+len(prompt):]
-		body, ok := strings.CutPrefix(rest, "\x1b[2m")
+		rest, ok := strings.CutPrefix(lines[i][idx+len(prompt):], "\x1b[")
 		if !ok {
+			return ""
+		}
+		params, body, ok := strings.Cut(rest, "m")
+		if !ok || !isSuggestionSGR(params) {
 			return ""
 		}
 		text, _, _ := strings.Cut(body, "\x1b[")
 		return strings.TrimSpace(text)
 	}
 	return ""
+}
+
+// isSuggestionSGR reports whether SGR parameters start dimmed or colored text.
+func isSuggestionSGR(params string) bool {
+	first, _, _ := strings.Cut(params, ";")
+	n, err := strconv.Atoi(first)
+	if err != nil {
+		return false
+	}
+	return n == 2 || n == 38 || (n >= 30 && n <= 37) || (n >= 90 && n <= 97)
 }
 
 // handleResize changes the column count of the tmux window. With auto=true it
