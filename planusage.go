@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -35,11 +36,16 @@ const (
 type usageLimit struct {
 	Percent  float64 `json:"percent"`
 	ResetsAt string  `json:"resets_at,omitempty"`
+	// Detail is a ready-made description, e.g. the amount spent.
+	Detail string `json:"detail,omitempty"`
 }
 
 type planUsage struct {
 	Session *usageLimit `json:"session,omitempty"`
 	Weekly  *usageLimit `json:"weekly,omitempty"`
+	// Monthly is the usage-credit spend limit, which plans such as enterprise
+	// have instead of the session and weekly limits.
+	Monthly *usageLimit `json:"monthly,omitempty"`
 	// Per-model weekly limits, present only on plans that have them.
 	WeeklyOpus   *usageLimit `json:"weekly_opus,omitempty"`
 	WeeklySonnet *usageLimit `json:"weekly_sonnet,omitempty"`
@@ -99,7 +105,7 @@ func (f *planUsageFetcher) get(ctx context.Context, now time.Time) planUsage {
 		ttl = retryDelay(err, f.failures)
 		retryAt := now.Add(ttl)
 		u = planUsage{FetchedAt: now, Error: err.Error(), RetryAt: &retryAt}
-		if f.cached != nil && (f.cached.Session != nil || f.cached.Weekly != nil) {
+		if f.cached != nil && (f.cached.Session != nil || f.cached.Weekly != nil || f.cached.Monthly != nil) {
 			// Keep showing the last good numbers, with the error alongside,
 			// however many failures follow them.
 			u = *f.cached
@@ -224,7 +230,15 @@ func parsePlanUsage(body []byte) (planUsage, error) {
 		SevenDay     *rawLimit `json:"seven_day"`
 		SevenDayOpus *rawLimit `json:"seven_day_opus"`
 		SevenDaySonn *rawLimit `json:"seven_day_sonnet"`
-		Meter        *struct {
+		ExtraUsage   *struct {
+			Enabled      bool     `json:"is_enabled"`
+			MonthlyLimit *float64 `json:"monthly_limit"`
+			UsedCredits  *float64 `json:"used_credits"`
+			Utilization  *float64 `json:"utilization"`
+			Currency     string   `json:"currency"`
+			Decimals     *int     `json:"decimal_places"`
+		} `json:"extra_usage"`
+		Meter *struct {
 			Warning  float64 `json:"warning"`
 			Critical float64 `json:"critical"`
 		} `json:"meter"`
@@ -243,7 +257,19 @@ func parsePlanUsage(body []byte) (planUsage, error) {
 	if raw.Meter != nil && raw.Meter.Warning > 0 && raw.Meter.Critical > 0 {
 		u.Warning, u.Critical = raw.Meter.Warning, raw.Meter.Critical
 	}
-	if u.Session == nil && u.Weekly == nil {
+	if e := raw.ExtraUsage; e != nil && e.Enabled && e.Utilization != nil {
+		dec := 2
+		if e.Decimals != nil {
+			dec = *e.Decimals
+		}
+		div := math.Pow10(dec)
+		detail := "Monthly usage credits"
+		if e.UsedCredits != nil && e.MonthlyLimit != nil {
+			detail = fmt.Sprintf("Monthly usage credits: %.*f / %.*f %s", dec, *e.UsedCredits/div, dec, *e.MonthlyLimit/div, e.Currency)
+		}
+		u.Monthly = &usageLimit{Percent: *e.Utilization, Detail: detail}
+	}
+	if u.Session == nil && u.Weekly == nil && u.Monthly == nil {
 		return planUsage{}, errors.New("no usage limits in response")
 	}
 	return u, nil

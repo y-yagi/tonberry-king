@@ -195,3 +195,14 @@ func TestParseRetryAfter(t *testing.T) {
 		}
 	}
 }
+
+func TestParsePlanUsageExtraUsageOnly(t *testing.T) {
+	body := []byte(`{"five_hour":null,"seven_day":null,"extra_usage":{"is_enabled":true,"monthly_limit":30000,"used_credits":20797.0,"utilization":69.3,"currency":"USD","decimal_places":2}}`)
+	u, err := parsePlanUsage(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.Monthly == nil || u.Monthly.Percent != 69.3 || u.Monthly.Detail != "Monthly usage credits: 207.97 / 300.00 USD" {
+		t.Fatalf("unexpected monthly: %+v", u.Monthly)
+	}
+}

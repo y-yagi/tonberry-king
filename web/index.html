@@ -1210,14 +1210,14 @@ function usageLimit(label, l, u) {
   const p = Math.max(0, Math.min(100, l.percent));
   const cls = p >= (u.critical || 90) ? " crit" : p >= (u.warning || 75) ? " warn" : "";
   const reset = l.resets_at ? `resets ${until(l.resets_at)} (${new Date(l.resets_at).toLocaleString()})` : "";
-  return `<span class="lim${cls}" title="${esc(`${label}: ${l.percent.toFixed(1)}% used${reset ? `, ${reset}` : ""}`)}">` +
+  return `<span class="lim${cls}" title="${esc(`${label}: ${l.percent.toFixed(1)}% used${l.detail ? ` (${l.detail})` : ""}${reset ? `, ${reset}` : ""}`)}">` +
     `${label} <span class="bar"><i style="width:${p}%"></i></span><span class="pct">${Math.round(l.percent)}%</span></span>`;
 }
 async function loadUsage() {
   const el = $("usage");
   let u;
   try { u = await (await api("GET", "/api/usage")).json(); } catch { return; }
-  const html = usageLimit("Session", u.session, u) + usageLimit("Week", u.weekly, u) +
+  const html = usageLimit("Session", u.session, u) + usageLimit("Week", u.weekly, u) + usageLimit("Month", u.monthly, u) +
     usageLimit("Opus wk", u.weekly_opus, u) + usageLimit("Sonnet wk", u.weekly_sonnet, u);
   if (!html && !u.error) { el.hidden = true; return; }
   const why = u.error ? u.error + (u.retry_at ? `; retrying ${until(u.retry_at)} (${hhmmss(u.retry_at)})` : "") : "";
