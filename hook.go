@@ -19,9 +19,10 @@ var hookEvents = []string{
 }
 
 // runHook adds the PID / TTY of the claude process to the hook JSON read from
-// stdin and sends it to the server. It never writes to stdout, so the output is
-// not interpreted as a decision (e.g. for PreToolUse).
-func runHook(addr string) {
+// stdin and sends it to the server. It writes nothing to stdout, so the output
+// is not interpreted as a decision (e.g. for PreToolUse); only with handoff set
+// do SessionStart and UserPromptSubmit add context for Claude (see handoff.go).
+func runHook(addr string, handoff bool) {
 	defer func() { recover() }()
 
 	raw, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
@@ -41,6 +42,17 @@ func runHook(addr string) {
 		payload["_tmux_pane"] = pane
 		if t := os.Getenv("TMUX"); t != "" {
 			payload["_tmux_socket"], _, _ = strings.Cut(t, ",")
+		}
+	}
+	if handoff {
+		if str(payload["hook_event_name"]) == "Stop" && takeClearReservation() {
+			payload["_handoff_clear"] = true
+			payload["_handoff_resume"] = os.Getenv("HANDOFF_AUTO_RESUME") != "0"
+		}
+		if text, done := handoffHookContext(payload); text != "" {
+			if writeHookContext(os.Stdout, str(payload["hook_event_name"]), text) == nil && done != nil {
+				done()
+			}
 		}
 	}
 	body, _ := json.Marshal(payload)
@@ -107,13 +119,17 @@ func ttyOf(pid int) string {
 	return ""
 }
 
-func printHooksConfig() {
+func printHooksConfig(handoff bool) {
 	exe, err := os.Executable()
 	if err != nil {
 		exe = "tonberry-king"
 	}
+	command := exe + " hook"
+	if handoff {
+		command += " -handoff"
+	}
 	entry := []map[string]any{{
-		"hooks": []map[string]any{{"type": "command", "command": exe + " hook", "timeout": 5}},
+		"hooks": []map[string]any{{"type": "command", "command": command, "timeout": 5}},
 	}}
 	hooks := map[string]any{}
 	for _, e := range hookEvents {

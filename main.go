@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 )
 
 const defaultAddr = "127.0.0.1:7777"
@@ -31,7 +32,12 @@ func main() {
 		}
 	case "hook":
 		// Called from Claude Code hooks. Always exits 0 so it never interferes with Claude.
-		runHook(envOr("TONBERRY_ADDR", defaultAddr))
+		runHook(envOr("TONBERRY_ADDR", defaultAddr), hasHandoffFlag(os.Args[2:]))
+	case "handoff":
+		if err := runHandoff(os.Args[2:], envOr("TONBERRY_ADDR", defaultAddr), os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "url":
 		fs := flag.NewFlagSet("url", flag.ExitOnError)
 		remote := fs.Bool("remote", false, "print the URL for the phone (remote listener)")
@@ -63,7 +69,7 @@ func main() {
 		}
 		fmt.Fprintln(os.Stderr, "remote token rotated; the old one no longer works. Run `tonberry-king url -remote` for the new URL.")
 	case "hooks-config":
-		printHooksConfig()
+		printHooksConfig(hasHandoffFlag(os.Args[2:]))
 	default:
 		usage()
 		os.Exit(2)
@@ -77,8 +83,18 @@ func usage() {
                                                             also serve the phone listener (behind tailscale serve)
   tonberry-king url [-remote [-remote-host host]]           print dashboard URL (with access token)
   tonberry-king rotate-remote-token                         revoke the phone token and create a new one
-  tonberry-king hook                                        (used from Claude Code hooks; reads JSON from stdin)
-  tonberry-king hooks-config                                print hooks snippet for ~/.claude/settings.json`)
+  tonberry-king hook [-handoff]                             (used from Claude Code hooks; reads JSON from stdin)
+  tonberry-king hooks-config [-handoff]                     print hooks snippet for ~/.claude/settings.json
+  tonberry-king handoff install-skill [-force]              install the /handoff skill into ~/.claude/skills
+  tonberry-king handoff path|reserve|cancel|wait            (used from the /handoff skill)
+
+-handoff enables the handoff feature: loading the note after /clear, the
+automatic /clear, and the warning about a large context.`)
+}
+
+// hasHandoffFlag is lenient about unknown arguments because a hook must never fail.
+func hasHandoffFlag(args []string) bool {
+	return slices.Contains(args, "-handoff") || slices.Contains(args, "--handoff")
 }
 
 func envOr(k, def string) string {

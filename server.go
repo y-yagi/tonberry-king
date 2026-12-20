@@ -621,13 +621,14 @@ func (s *Store) loadLastAssistant(id, path string) {
 	}
 }
 
-func lastAssistantText(path string) string {
+// tailLines returns the lines in the last tail bytes of a file; the first one
+// may be cut off.
+func tailLines(path string, tail int64) [][]byte {
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer f.Close()
-	const tail = 1 << 20
 	if st, err := f.Stat(); err == nil && st.Size() > tail {
 		f.Seek(st.Size()-tail, io.SeekStart)
 	}
@@ -637,6 +638,11 @@ func lastAssistantText(path string) string {
 	for sc.Scan() {
 		lines = append(lines, bytes.Clone(sc.Bytes()))
 	}
+	return lines
+}
+
+func lastAssistantText(path string) string {
+	lines := tailLines(path, 1<<20)
 	for i := len(lines) - 1; i >= 0; i-- {
 		var rec struct {
 			Type    string `json:"type"`
@@ -914,6 +920,10 @@ func newMux(store *Store, ctl *controller, remote bool, stillAuthorized func(*ht
 				return
 			}
 			store.apply(p)
+			if clear, _ := p["_handoff_clear"].(bool); clear && str(p["hook_event_name"]) == "Stop" {
+				resume, _ := p["_handoff_resume"].(bool)
+				go ctl.autoClear(str(p["session_id"]), resume)
+			}
 			w.WriteHeader(http.StatusNoContent)
 		})
 

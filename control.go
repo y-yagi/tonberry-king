@@ -201,6 +201,29 @@ func (c *controller) requirePane(w http.ResponseWriter, sess Session) bool {
 	return true
 }
 
+// sendText pastes text into the session's pane and optionally presses Enter.
+func sendText(sess Session, text string, submit bool) error {
+	if text != "" {
+		// Paste with bracketed paste so newlines do not submit the prompt midway.
+		rb := make([]byte, 4)
+		rand.Read(rb)
+		buf := "tk-" + hex.EncodeToString(rb)
+		if _, err := tmuxOutput(sess.TmuxSocket, []byte(text), "load-buffer", "-b", buf, "-"); err != nil {
+			return err
+		}
+		if _, err := tmuxOutput(sess.TmuxSocket, nil, "paste-buffer", "-d", "-p", "-r", "-b", buf, "-t", sess.TmuxPane); err != nil {
+			return err
+		}
+	}
+	if submit {
+		time.Sleep(200 * time.Millisecond)
+		if _, err := tmuxOutput(sess.TmuxSocket, nil, "send-keys", "-t", sess.TmuxPane, "Enter"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *controller) handleSend(w http.ResponseWriter, r *http.Request) {
 	sess, ok := c.target(w, r)
 	if !ok || !c.requirePane(w, sess) {
@@ -215,26 +238,9 @@ func (c *controller) handleSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text := strings.ReplaceAll(strings.TrimRight(req.Text, "\r\n"), "\r\n", "\n")
-	if text != "" {
-		// Paste with bracketed paste so newlines do not submit the prompt midway.
-		rb := make([]byte, 4)
-		rand.Read(rb)
-		buf := "tk-" + hex.EncodeToString(rb)
-		if _, err := tmuxOutput(sess.TmuxSocket, []byte(text), "load-buffer", "-b", buf, "-"); err != nil {
-			fail(w, http.StatusInternalServerError, err)
-			return
-		}
-		if _, err := tmuxOutput(sess.TmuxSocket, nil, "paste-buffer", "-d", "-p", "-r", "-b", buf, "-t", sess.TmuxPane); err != nil {
-			fail(w, http.StatusInternalServerError, err)
-			return
-		}
-	}
-	if req.Submit == nil || *req.Submit {
-		time.Sleep(200 * time.Millisecond)
-		if _, err := tmuxOutput(sess.TmuxSocket, nil, "send-keys", "-t", sess.TmuxPane, "Enter"); err != nil {
-			fail(w, http.StatusInternalServerError, err)
-			return
-		}
+	if err := sendText(sess, text, req.Submit == nil || *req.Submit); err != nil {
+		fail(w, http.StatusInternalServerError, err)
+		return
 	}
 	c.logEvent(sess.ID, "WebSend", truncate(text, 120))
 	w.WriteHeader(http.StatusNoContent)
