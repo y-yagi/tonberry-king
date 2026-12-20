@@ -24,7 +24,7 @@ var handoffSkill string
 
 const (
 	handoffMaxAge       = 24 * time.Hour // older notes are considered stale and not loaded
-	handoffResumePrompt = "引き継ぎ資料を確認してください"
+	handoffResumePrompt = "引き継ぎ資料の「次にやること」から作業を再開してください"
 )
 
 // Delays around the automatic /clear; variables so tests can shorten them.
@@ -185,7 +185,7 @@ func loadHandoffNote(cwd string, now time.Time) (string, func()) {
 	if err != nil {
 		return "", nil
 	}
-	return "前のセッションからの引き継ぎ資料です(handoff スキルで作成。ファイルは読み込み後に削除済み)。内容を一、二行で要約し、「次にやること」から再開してよいかユーザーに確認してください。\n\n" + string(note),
+	return "前のセッションからの引き継ぎ資料です(handoff スキルで作成。ファイルは読み込み後に削除済み)。内容を一、二行で要約したら、ユーザーに確認せず「次にやること」の1番から作業を続けてください。資料に「再開前にユーザーに確認」等の指示がある場合や、ユーザーが別の指示をした場合はそちらに従ってください。\n\n" + string(note),
 		func() { os.Remove(path) }
 }
 
