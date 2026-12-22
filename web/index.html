@@ -172,6 +172,22 @@ dialog { border: 1px solid var(--border); border-radius: 10px; background: var(-
 #skDlg .sd-foot { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 #skDlg .sd-sel { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
 dialog::backdrop { background: rgba(0,0,0,.35); }
+#taskDlg { width: min(720px, calc(100vw - 32px)); }
+#taskDlg .td-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+#taskDlg .td-head b { flex: 1; font-size: 15px; }
+#tdList { max-height: min(46vh, 420px); overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; }
+#tdList h4 { margin: 0; padding: 5px 10px; font-size: 11px; font-weight: 600; color: var(--muted); background: var(--bg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+#tdList .td-row { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); }
+#tdList .td-row.done .td-title { text-decoration: line-through; color: var(--muted); }
+#tdList .td-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+#tdList .td-st { flex: none; font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 10px; padding: 0 7px; }
+#tdList .td-st.review { color: var(--text); border-color: var(--text); }
+#tdList .td-empty { padding: 10px; color: var(--muted); }
+#tdForm textarea { width: 100%; box-sizing: border-box; }
+#tdForm .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+#tdForm .row2 input { width: 100%; box-sizing: border-box; }
+@media (max-width: 600px) { #tdForm .row2 { grid-template-columns: 1fr; } }
 dialog h3 { margin: 0 0 12px; font-size: 15px; }
 dialog label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
@@ -212,6 +228,7 @@ body.remote .pc-only { display: none !important; }
   <div class="spacer"></div>
   <div class="controls">
     <button class="primary pc-only" id="launchBtn">+ Launch</button>
+    <button id="tasksBtn">Tasks</button>
     <label><input type="checkbox" id="hideEnded"> Hide ended</label>
     <button class="pc-only" id="clearEnded">Clear ended</button>
     <button id="notifyBtn">Enable notifications</button>
@@ -320,6 +337,30 @@ body.remote .pc-only { display: none !important; }
     <button id="sdClear">Clear</button>
     <button class="primary" id="sdCopy">Copy selected</button>
   </div>
+</dialog>
+
+<dialog id="taskDlg">
+  <div class="td-head">
+    <b>Tasks</b>
+    <button id="tdNew">+ New task</button>
+    <button id="tdClose" title="Close (Esc)">✕</button>
+  </div>
+  <div id="tdList"></div>
+  <form id="tdForm" method="dialog" hidden>
+    <label for="tdTitle">Title (by default the first line of the instruction)</label>
+    <input type="text" id="tdTitle" style="width:100%;box-sizing:border-box">
+    <label for="tdBody">Instruction for the agent (optional; leave empty for a plain TODO)</label>
+    <textarea id="tdBody" rows="5" placeholder="Ctrl+Enter to save"></textarea>
+    <div class="row2">
+      <div><label for="tdDir">Directory (needed to run with an agent)</label><input type="text" id="tdDir" list="dirList" placeholder="~/src/github.com/..."></div>
+      <div><label for="tdArgs">Extra arguments (optional)</label><input type="text" id="tdArgs" placeholder="e.g. --model sonnet"></div>
+    </div>
+    <div class="dlg-actions">
+      <button type="button" id="tdCancel">Cancel</button>
+      <button type="submit" class="primary" id="tdSave">Save</button>
+    </div>
+  </form>
+  <div class="err" id="tdErr"></div>
 </dialog>
 
 <dialog id="launchDlg">
@@ -673,7 +714,7 @@ function closePanel() {
   render();
 }
 $("pClose").addEventListener("click", closePanel);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && panelId && document.activeElement !== $("pText") && document.activeElement !== $("pNote") && !$("launchDlg").open && !$("lastDlg").open) closePanel(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && panelId && document.activeElement !== $("pText") && document.activeElement !== $("pNote") && !$("launchDlg").open && !$("lastDlg").open && !$("taskDlg").open) closePanel(); });
 
 // Full-screen view of the last response.
 let ldFont = Number(store.get("ldFont")) || 14;
@@ -1205,6 +1246,95 @@ $("launchForm").addEventListener("submit", async (e) => {
   }
 });
 
+// ---- tasks ----
+let tasks = [];
+let editingTask = null; // id of the task being edited, "" for a new one
+const TASK_ORDER = { review: 0, running: 1, todo: 2, done: 3 };
+function renderTasks() {
+  if (!tasks.length) { $("tdList").innerHTML = `<div class="td-empty">No tasks yet.</div>`; return; }
+  const groups = new Map();
+  for (const t of tasks) {
+    const k = t.dir ? home(t.dir) : "(no directory)";
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(t);
+  }
+  const btn = (act, id, label, pc = true) => `<button data-act="${act}" data-id="${id}"${pc ? ' class="pc-only"' : ""}>${label}</button>`;
+  $("tdList").innerHTML = [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([dir, list]) =>
+    `<h4>${esc(dir)}</h4>` + list.sort((a, b) => TASK_ORDER[a.status] - TASK_ORDER[b.status]).map((t) => {
+      const hasSess = t.session_id && sessions.some((s) => s.id === t.session_id);
+      const acts = {
+        todo: (t.body ? btn("run", t.id, "Run") : "") + btn("done", t.id, "Done") + btn("edit", t.id, "Edit") + btn("del", t.id, "Delete"),
+        running: btn("open", t.id, "Open", false),
+        review: (hasSess ? btn("open", t.id, "Open", false) : "") + btn("done", t.id, "Done") + btn("todo", t.id, "Back to todo"),
+        done: btn("todo", t.id, "Reopen") + btn("del", t.id, "Delete"),
+      }[t.status];
+      return `<div class="td-row ${t.status}"><span class="td-st ${t.status}">${t.status}</span>` +
+        `<span class="td-title" data-act="${t.status === "todo" ? "edit" : t.body ? "show" : ""}" data-id="${t.id}" title="${esc(t.body || "(no instruction)")}">${esc(t.title)}</span>${acts}</div>`;
+    }).join("")).join("");
+}
+async function loadTasks() {
+  try { tasks = (await (await api("GET", "/api/tasks")).json()).tasks || []; renderTasks(); } catch (err) { $("tdErr").textContent = err.message; }
+}
+function openTasks() {
+  $("tdErr").textContent = "";
+  $("tdForm").hidden = true;
+  $("taskDlg").showModal();
+  loadTasks();
+  loadPrompts(); // fills the directory suggestions
+}
+function editTask(id) {
+  const t = tasks.find((x) => x.id === id);
+  editingTask = t ? t.id : "";
+  $("tdTitle").value = t ? t.title : "";
+  $("tdBody").value = t ? t.body : "";
+  $("tdDir").value = t ? home(t.dir) : (store.get("lastDir") || "");
+  $("tdArgs").value = t ? t.args || "" : "";
+  $("tdForm").hidden = false;
+  $("tdBody").focus();
+}
+async function taskCall(method, path, body) {
+  $("tdErr").textContent = "";
+  try {
+    const r = await (await api(method, path, body)).json();
+    tasks = r.tasks || [];
+    renderTasks();
+    return r;
+  } catch (err) { $("tdErr").textContent = err.message; }
+}
+$("tasksBtn").addEventListener("click", openTasks);
+$("tdClose").addEventListener("click", () => $("taskDlg").close());
+$("tdNew").addEventListener("click", () => editTask(null));
+$("tdCancel").addEventListener("click", () => { $("tdForm").hidden = true; });
+$("tdForm").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); $("tdForm").requestSubmit(); }
+});
+$("tdForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const body = { title: $("tdTitle").value, body: $("tdBody").value, dir: $("tdDir").value, args: $("tdArgs").value };
+  const r = editingTask ? await taskCall("PUT", `/api/tasks/${editingTask}`, body) : await taskCall("POST", "/api/tasks", body);
+  if (r) { $("tdForm").hidden = true; if (body.dir) store.set("lastDir", body.dir); }
+});
+$("tdList").addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-act]");
+  if (!el) return;
+  const id = el.dataset.id;
+  const t = tasks.find((x) => x.id === id);
+  switch (el.dataset.act) {
+    case "edit": editTask(id); break;
+    case "show": alert(t.body); break;
+    case "del": if (confirm(`Delete "${t.title}"?`)) taskCall("DELETE", `/api/tasks/${id}`); break;
+    case "todo": taskCall("POST", `/api/tasks/${id}/status`, { status: "todo" }); break;
+    case "done": taskCall("POST", `/api/tasks/${id}/status`, { status: "done" }); break;
+    case "open": $("taskDlg").close(); openPanel(t.session_id); break;
+    case "run": {
+      if (!t.dir) { $("tdErr").textContent = "Set a directory first (Edit)"; break; }
+      el.disabled = true;
+      const r = await taskCall("POST", `/api/tasks/${id}/run`);
+      if (r) { $("taskDlg").close(); setTimeout(() => openPanel(r.session_id), 200); } else el.disabled = false;
+    }
+  }
+});
+
 // ---- plan usage ----
 function usageLimit(label, l, u) {
   if (!l) return "";
@@ -1246,6 +1376,7 @@ function connect() {
     sessions = JSON.parse(ev.data) || [];
     notifyTransitions();
     render();
+    if ($("taskDlg").open && $("tdForm").hidden) loadTasks(); // statuses follow their sessions
   };
   es.onerror = async () => {
     $("conn").textContent = "● Disconnected (reconnecting)"; $("conn").className = "conn off";

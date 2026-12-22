@@ -1008,7 +1008,8 @@ func serve(cfg serveConfig) error {
 
 	store := newStore(cfg.statePath)
 	prompts := newPromptStore(filepath.Join(filepath.Dir(cfg.statePath), "prompts.json"))
-	ctl := &controller{store: store, claudeBin: cfg.claudeBin, prompts: prompts}
+	tasks := newTaskStore(filepath.Join(filepath.Dir(cfg.statePath), "tasks.json"))
+	ctl := &controller{store: store, claudeBin: cfg.claudeBin, prompts: prompts, tasks: tasks}
 	pcToken := func() string { return token }
 	mux := newMux(store, ctl, false, func(r *http.Request) bool { return tokenMatches(r, pcToken()) })
 
@@ -1037,7 +1038,7 @@ func serve(cfg serveConfig) error {
 	baseCtx := func(net.Listener) context.Context { return ctx }
 	servers := []*http.Server{{Addr: cfg.addr, Handler: guard(loopbackHostOK, pcToken, mux), ReadHeaderTimeout: 5 * time.Second, BaseContext: baseCtx}}
 	if remote {
-		rctl := &controller{store: store, claudeBin: cfg.claudeBin, remote: true}
+		rctl := &controller{store: store, claudeBin: cfg.claudeBin, remote: true, tasks: tasks}
 		rmux := newMux(store, rctl, true, remoteStillAuthorized)
 		servers = append(servers, &http.Server{Addr: cfg.remoteAddr, Handler: remoteHandler(cfg.remoteHost, rmux), ReadHeaderTimeout: 5 * time.Second, BaseContext: baseCtx})
 	}

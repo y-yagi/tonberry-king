@@ -67,6 +67,7 @@ type controller struct {
 	claudeBin string
 	remote    bool         // serves the remote (phone) listener: no launch, actions are tagged in the event log
 	prompts   *promptStore // templates and recent initial instructions (PC only; may be nil)
+	tasks     *taskStore   // the TODO list (may be nil)
 }
 
 func (c *controller) routes(mux *http.ServeMux) {
@@ -75,6 +76,9 @@ func (c *controller) routes(mux *http.ServeMux) {
 		if c.prompts != nil {
 			c.prompts.routes(mux)
 		}
+	}
+	if c.tasks != nil {
+		c.tasks.routes(mux, c)
 	}
 	mux.HandleFunc("POST /api/sessions/{id}/send", c.handleSend)
 	mux.HandleFunc("POST /api/sessions/{id}/keys", c.handleKeys)
@@ -126,6 +130,46 @@ func expandDir(d string) (string, error) {
 	return d, nil
 }
 
+// launchSession starts claude in a new tmux session in dir (already expanded)
+// and registers it.
+func (c *controller) launchSession(dir, prompt, extraArgs string) (*Session, error) {
+	bin, err := exec.LookPath(c.claudeBin)
+	if err != nil {
+		return nil, fmt.Errorf("claude not found: %v", err)
+	}
+
+	rb := make([]byte, 3)
+	rand.Read(rb)
+	base := unsafeName.ReplaceAllString(filepath.Base(dir), "_")
+	if len(base) > 24 {
+		base = base[:24]
+	}
+	name := "tk-" + base + "-" + hex.EncodeToString(rb)
+
+	args := historyLimitArgs()
+	args = append(args, "new-session", "-d", "-P", "-F", "#{pane_id}\t#{socket_path}",
+		"-s", name, "-c", dir, "-x", "200", "-y", "50", bin)
+	args = append(args, strings.Fields(extraArgs)...)
+	if p := strings.TrimSpace(prompt); p != "" {
+		args = append(args, "--", p)
+	}
+	out, err := tmuxOutput("", nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	pane, sock, _ := strings.Cut(strings.TrimSpace(out), "\t")
+	sess := c.store.addStarting(name, pane, sock, dir, prompt)
+	if c.prompts != nil {
+		if err := c.prompts.addRecent(prompt); err != nil {
+			log.Printf("save recent prompt: %v", err)
+		}
+		if err := c.prompts.addDir(dir); err != nil {
+			log.Printf("save recent directory: %v", err)
+		}
+	}
+	return sess, nil
+}
+
 func (c *controller) handleLaunch(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Dir    string `json:"dir"`
@@ -141,43 +185,12 @@ func (c *controller) handleLaunch(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err)
 		return
 	}
-	bin, err := exec.LookPath(c.claudeBin)
-	if err != nil {
-		fail(w, http.StatusInternalServerError, fmt.Errorf("claude not found: %v", err))
-		return
-	}
-
-	rb := make([]byte, 3)
-	rand.Read(rb)
-	base := unsafeName.ReplaceAllString(filepath.Base(dir), "_")
-	if len(base) > 24 {
-		base = base[:24]
-	}
-	name := "tk-" + base + "-" + hex.EncodeToString(rb)
-
-	args := historyLimitArgs()
-	args = append(args, "new-session", "-d", "-P", "-F", "#{pane_id}\t#{socket_path}",
-		"-s", name, "-c", dir, "-x", "200", "-y", "50", bin)
-	args = append(args, strings.Fields(req.Args)...)
-	if p := strings.TrimSpace(req.Prompt); p != "" {
-		args = append(args, "--", p)
-	}
-	out, err := tmuxOutput("", nil, args...)
+	sess, err := c.launchSession(dir, req.Prompt, req.Args)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	pane, sock, _ := strings.Cut(strings.TrimSpace(out), "\t")
-	sess := c.store.addStarting(name, pane, sock, dir, req.Prompt)
-	if c.prompts != nil {
-		if err := c.prompts.addRecent(req.Prompt); err != nil {
-			log.Printf("save recent prompt: %v", err)
-		}
-		if err := c.prompts.addDir(dir); err != nil {
-			log.Printf("save recent directory: %v", err)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]string{"id": sess.ID, "tmux_session": name})
+	writeJSON(w, http.StatusOK, map[string]string{"id": sess.ID, "tmux_session": sess.TmuxSession})
 }
 
 func (c *controller) target(w http.ResponseWriter, r *http.Request) (Session, bool) {
