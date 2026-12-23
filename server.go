@@ -876,6 +876,8 @@ type serveConfig struct {
 	// remoteAddr / remoteHost enable the remote (phone) listener. Both or
 	// neither must be set; see remote.go.
 	remoteAddr, remoteHost string
+	// memoryMax limits the launched sessions; empty means the default. See memlimit.go.
+	memoryMax string
 }
 
 // planUsageSource is shared by the PC and remote listeners so they make one
@@ -1006,10 +1008,15 @@ func serve(cfg serveConfig) error {
 		return fmt.Errorf("token: %w", err)
 	}
 
+	limit, err := memoryLimitPrefix(cfg.memoryMax)
+	if err != nil {
+		return err
+	}
+
 	store := newStore(cfg.statePath)
 	prompts := newPromptStore(filepath.Join(filepath.Dir(cfg.statePath), "prompts.json"))
 	tasks := newTaskStore(filepath.Join(filepath.Dir(cfg.statePath), "tasks.json"))
-	ctl := &controller{store: store, claudeBin: cfg.claudeBin, prompts: prompts, tasks: tasks}
+	ctl := &controller{store: store, claudeBin: cfg.claudeBin, limit: limit, prompts: prompts, tasks: tasks}
 	pcToken := func() string { return token }
 	mux := newMux(store, ctl, false, func(r *http.Request) bool { return tokenMatches(r, pcToken()) })
 

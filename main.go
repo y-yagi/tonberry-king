@@ -24,8 +24,9 @@ func main() {
 		claude := fs.String("claude", "claude", "claude command used for launching from the dashboard")
 		remoteAddr := fs.String("remote-addr", os.Getenv("TONBERRY_REMOTE_ADDR"), "remote (phone) listener address, loopback only; expose it with tailscale serve")
 		remoteHost := fs.String("remote-host", os.Getenv("TONBERRY_REMOTE_HOST"), "host name the remote listener accepts, e.g. pc.tailnet.ts.net")
+		memoryMax := fs.String("memory-max", os.Getenv("TONBERRY_MEMORY_MAX"), "total memory for sessions launched from the dashboard, e.g. 16G or 50%, or off (default "+defaultMemoryMax+")")
 		fs.Parse(os.Args[2:])
-		cfg := serveConfig{addr: *addr, statePath: *state, claudeBin: *claude, remoteAddr: *remoteAddr, remoteHost: *remoteHost}
+		cfg := serveConfig{addr: *addr, statePath: *state, claudeBin: *claude, remoteAddr: *remoteAddr, remoteHost: *remoteHost, memoryMax: *memoryMax}
 		if err := serve(cfg); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -81,6 +82,7 @@ func usage() {
   tonberry-king serve [-addr 127.0.0.1:7777] [-state path] [-claude claude]   start dashboard server
   tonberry-king serve ... -remote-addr 127.0.0.1:7778 -remote-host pc.tailnet.ts.net
                                                             also serve the phone listener (behind tailscale serve)
+  tonberry-king serve ... -memory-max 16G|50%|off            limit the total memory of launched sessions (default 60%)
   tonberry-king url [-remote [-remote-host host]]           print dashboard URL (with access token)
   tonberry-king rotate-remote-token                         revoke the phone token and create a new one
   tonberry-king hook [-handoff]                             (used from Claude Code hooks; reads JSON from stdin)

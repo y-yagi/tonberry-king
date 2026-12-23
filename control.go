@@ -65,6 +65,7 @@ func paneAlive(sock, pane string) bool {
 type controller struct {
 	store     *Store
 	claudeBin string
+	limit     []string     // command prefix that puts claude under the memory limit (see memlimit.go; may be nil)
 	remote    bool         // serves the remote (phone) listener: no launch, actions are tagged in the event log
 	prompts   *promptStore // templates and recent initial instructions (PC only; may be nil)
 	tasks     *taskStore   // the TODO list (may be nil)
@@ -148,7 +149,9 @@ func (c *controller) launchSession(dir, prompt, extraArgs string) (*Session, err
 
 	args := historyLimitArgs()
 	args = append(args, "new-session", "-d", "-P", "-F", "#{pane_id}\t#{socket_path}",
-		"-s", name, "-c", dir, "-x", "200", "-y", "50", bin)
+		"-s", name, "-c", dir, "-x", "200", "-y", "50")
+	args = append(args, c.limit...)
+	args = append(args, bin)
 	args = append(args, strings.Fields(extraArgs)...)
 	if p := strings.TrimSpace(prompt); p != "" {
 		args = append(args, "--", p)
