@@ -12,6 +12,7 @@ func TestParsePermissionAnswered(t *testing.T) {
 		{"option right below a rule", rule + "❯ 1. Yes\n", false, false},
 		{"running", "● Running (2m)\n\n" + rule + "❯\u00a0\n" + rule, true, false},
 		{"interrupted", "  ⎿  Interrupted · What should Claude do instead?\n\n" + rule + "❯\u00a0\n" + rule, true, true},
+		{"dialog above unsent text", " Do you want to proceed?\n   1. Yes\n   2. No\n\n  Send or clear your message to answer · ctrl+s to stash\n\n" + rule + "❯\u00a01\n" + rule, false, false},
 		{"empty", "", false, false},
 	}
 	for _, tt := range tests {

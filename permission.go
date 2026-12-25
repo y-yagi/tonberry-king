@@ -15,7 +15,8 @@ const permissionGrace = 2 * time.Second
 // parsePermissionAnswered reports whether the screen shows the input box, which
 // a dialog replaces, and if so whether the turn was interrupted by the answer.
 // The input box is a "❯\u00a0" line right below a horizontal rule; the options
-// of a dialog use a plain space after "❯".
+// of a dialog use a plain space after "❯". With unsent text in the input box,
+// the box stays below the dialog, which then asks to send or clear it first.
 func parsePermissionAnswered(screen string) (answered, interrupted bool) {
 	lines := strings.Split(screen, "\n")
 	for i := len(lines) - 1; i > 0; i-- {
@@ -24,6 +25,9 @@ func parsePermissionAnswered(screen string) (answered, interrupted bool) {
 		}
 		// Only the lines just above the input box belong to the latest turn.
 		for _, l := range lines[max(0, i-6) : i-1] {
+			if strings.Contains(l, "Send or clear your message to answer") {
+				return false, false
+			}
 			if strings.Contains(l, "⎿") && strings.Contains(l, "Interrupted ·") {
 				return true, true
 			}
