@@ -1034,6 +1034,7 @@ func serve(cfg serveConfig) error {
 				return
 			case <-t.C:
 				store.sweep()
+				store.checkPermissions()
 				store.updateCosts(costs)
 				store.persist()
 			}
