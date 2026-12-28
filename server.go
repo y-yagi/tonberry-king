@@ -526,7 +526,7 @@ func (s *Store) addEventLocked(sess *Session, e Event) {
 func (s *Store) addStarting(name, pane, sock string, o launchOptions) *Session {
 	now := time.Now()
 	sess := &Session{
-		ID: "launch-" + name, Cwd: o.dir, TmuxPane: pane, TmuxSocket: sock, TmuxSession: name,
+		ID: launchIDPrefix + name, Cwd: o.dir, TmuxPane: pane, TmuxSocket: sock, TmuxSession: name,
 		Launched: true, Status: StatusStarting, FirstPrompt: truncate(o.prompt, 200),
 		Note: truncate(o.note, 200), ProjectID: o.project,
 		StartedAt: now, UpdatedAt: now, StatusSince: now,
@@ -556,17 +556,26 @@ func (s *Store) get(id string) (Session, bool) {
 	return *x, true
 }
 
+// launchIDPrefix and the tmux session name form the ID of a launched session
+// until its first hook event.
+const launchIDPrefix = "launch-"
+
 // byTmuxSession finds a session by its tmux session name, which stays the same
 // when the session ID changes (at startup and on /clear).
 func (s *Store) byTmuxSession(name string) (Session, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var found *Session
 	for _, x := range s.sessions {
-		if name != "" && x.TmuxSession == name {
-			return *x, true
+		// One that has ended may share the tmux session with its successor.
+		if name != "" && x.TmuxSession == name && (found == nil || found.Status == StatusEnded) {
+			found = x
 		}
 	}
-	return Session{}, false
+	if found == nil {
+		return Session{}, false
+	}
+	return *found, true
 }
 
 // poke makes the open dashboards refresh.

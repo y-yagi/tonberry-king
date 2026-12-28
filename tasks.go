@@ -31,7 +31,7 @@ type Task struct {
 	Dir       string    `json:"dir,omitempty"`  // directory the agent is launched in
 	Args      string    `json:"args,omitempty"` // extra claude arguments
 	Status    string    `json:"status"`
-	SessionID string    `json:"session_id,omitempty"` // the session launched for it
+	SessionID string    `json:"session_id,omitempty"` // the session launched for it, as returned by the launch; snapshots have the current ID
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
 }
@@ -70,23 +70,26 @@ func (ts *taskStore) save() error {
 // effective is the status shown to the user: a running task whose session
 // has ended (or is gone) needs a human review. It is derived rather than
 // stored so a missed hook cannot leave a task stuck in running.
-func effective(t Task, sessionStatus func(id string) (string, bool)) string {
+func effective(t Task, findSession func(id string) (Session, bool)) string {
 	if t.Status != TaskRunning {
 		return t.Status
 	}
-	if st, ok := sessionStatus(t.SessionID); !ok || st == StatusEnded {
+	if s, ok := findSession(t.SessionID); !ok || s.Status == StatusEnded {
 		return TaskReview
 	}
 	return TaskRunning
 }
 
-func (ts *taskStore) snapshot(sessionStatus func(id string) (string, bool)) []Task {
+func (ts *taskStore) snapshot(findSession func(id string) (Session, bool)) []Task {
 	ts.mu.Lock()
 	defer ts.mu.Unlock()
 	out := make([]Task, 0, len(ts.tasks))
 	for _, t := range ts.tasks {
 		c := *t
-		c.Status = effective(c, sessionStatus)
+		c.Status = effective(c, findSession)
+		if s, ok := findSession(c.SessionID); ok {
+			c.SessionID = s.ID
+		}
 		out = append(out, c)
 	}
 	return out
@@ -178,7 +181,7 @@ func taskErrCode(err error) int {
 // and add tasks; everything that edits, runs or deletes them is PC only.
 func (ts *taskStore) routes(mux *http.ServeMux, c *controller) {
 	list := func(w http.ResponseWriter) {
-		writeJSON(w, http.StatusOK, map[string]any{"tasks": ts.snapshot(c.sessionStatus)})
+		writeJSON(w, http.StatusOK, map[string]any{"tasks": ts.snapshot(c.taskSession)})
 	}
 	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, r *http.Request) { list(w) })
 	mux.HandleFunc("POST /api/tasks", func(w http.ResponseWriter, r *http.Request) {
@@ -252,9 +255,14 @@ func (ts *taskStore) routes(mux *http.ServeMux, c *controller) {
 	})
 }
 
-func (c *controller) sessionStatus(id string) (string, bool) {
-	s, ok := c.store.get(id)
-	return s.Status, ok
+// taskSession finds the session launched for a task. The ID given by the launch
+// is replaced as soon as claude reports its own, and again on /clear, but the
+// tmux session in it stays the same.
+func (c *controller) taskSession(id string) (Session, bool) {
+	if name, ok := strings.CutPrefix(id, launchIDPrefix); ok {
+		return c.store.byTmuxSession(name)
+	}
+	return c.store.get(id)
 }
 
 // handleTaskRun launches a new agent session with the task's instruction.
@@ -262,7 +270,7 @@ func (c *controller) handleTaskRun(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var task Task
 	found := false
-	for _, t := range c.tasks.snapshot(c.sessionStatus) {
+	for _, t := range c.tasks.snapshot(c.taskSession) {
 		if t.ID == id {
 			task, found = t, true
 		}
@@ -296,5 +304,5 @@ func (c *controller) handleTaskRun(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session_id": sess.ID, "tasks": c.tasks.snapshot(c.sessionStatus)})
+	writeJSON(w, http.StatusOK, map[string]any{"session_id": sess.ID, "tasks": c.tasks.snapshot(c.taskSession)})
 }
