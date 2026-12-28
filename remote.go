@@ -5,7 +5,8 @@ package main
 // the only way in. Compared with the PC listener it:
 //   - accepts only its own token (remote-token), which can be rotated while running,
 //   - accepts only Host = the configured ts.net name,
-//   - does not register launch / delete / clear-ended / hook (see newMux),
+//   - does not register launch / delete / clear-ended / hook (see newMux), and
+//     shows projects without the actions on them,
 //   - rejects cross-origin state-changing requests and sends security headers.
 
 import (

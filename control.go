@@ -65,10 +65,11 @@ func paneAlive(sock, pane string) bool {
 type controller struct {
 	store     *Store
 	claudeBin string
-	limit     []string     // command prefix that puts claude under the memory limit (see memlimit.go; may be nil)
-	remote    bool         // serves the remote (phone) listener: no launch, actions are tagged in the event log
-	prompts   *promptStore // templates and recent initial instructions (PC only; may be nil)
-	tasks     *taskStore   // the TODO list (may be nil)
+	limit     []string      // command prefix that puts claude under the memory limit (see memlimit.go; may be nil)
+	remote    bool          // serves the remote (phone) listener: no launch, actions are tagged in the event log
+	prompts   *promptStore  // templates and recent initial instructions (PC only; may be nil)
+	tasks     *taskStore    // the TODO list (may be nil)
+	projects  *orchestrator // multi-agent projects (may be nil)
 }
 
 func (c *controller) routes(mux *http.ServeMux) {
@@ -80,6 +81,9 @@ func (c *controller) routes(mux *http.ServeMux) {
 	}
 	if c.tasks != nil {
 		c.tasks.routes(mux, c)
+	}
+	if c.projects != nil {
+		c.projects.routes(mux, c.remote)
 	}
 	mux.HandleFunc("POST /api/sessions/{id}/send", c.handleSend)
 	mux.HandleFunc("POST /api/sessions/{id}/keys", c.handleKeys)
@@ -131,37 +135,13 @@ func expandDir(d string) (string, error) {
 	return d, nil
 }
 
-// launchSession starts claude in a new tmux session in dir (already expanded)
-// and registers it.
+// launchSession starts claude in a new tmux session in dir (already expanded),
+// registers it and remembers the prompt and directory for the launch dialog.
 func (c *controller) launchSession(dir, prompt, extraArgs string) (*Session, error) {
-	bin, err := exec.LookPath(c.claudeBin)
-	if err != nil {
-		return nil, fmt.Errorf("claude not found: %v", err)
-	}
-
-	rb := make([]byte, 3)
-	rand.Read(rb)
-	base := unsafeName.ReplaceAllString(filepath.Base(dir), "_")
-	if len(base) > 24 {
-		base = base[:24]
-	}
-	name := "tk-" + base + "-" + hex.EncodeToString(rb)
-
-	args := historyLimitArgs()
-	args = append(args, "new-session", "-d", "-P", "-F", "#{pane_id}\t#{socket_path}",
-		"-s", name, "-c", dir, "-x", "200", "-y", "50")
-	args = append(args, c.limit...)
-	args = append(args, bin)
-	args = append(args, strings.Fields(extraArgs)...)
-	if p := strings.TrimSpace(prompt); p != "" {
-		args = append(args, "--", p)
-	}
-	out, err := tmuxOutput("", nil, args...)
+	sess, err := c.launch(launchOptions{dir: dir, name: filepath.Base(dir), prompt: prompt, args: strings.Fields(extraArgs)})
 	if err != nil {
 		return nil, err
 	}
-	pane, sock, _ := strings.Cut(strings.TrimSpace(out), "\t")
-	sess := c.store.addStarting(name, pane, sock, dir, prompt)
 	if c.prompts != nil {
 		if err := c.prompts.addRecent(prompt); err != nil {
 			log.Printf("save recent prompt: %v", err)
@@ -171,6 +151,52 @@ func (c *controller) launchSession(dir, prompt, extraArgs string) (*Session, err
 		}
 	}
 	return sess, nil
+}
+
+type launchOptions struct {
+	dir     string
+	name    string // readable part of the tmux session name
+	prompt  string
+	args    []string // extra claude arguments
+	env     []string // KEY=value pairs for the session
+	note    string
+	project string // the project the session works for
+}
+
+// launch starts claude in a new tmux session and registers it.
+func (c *controller) launch(o launchOptions) (*Session, error) {
+	bin, err := exec.LookPath(c.claudeBin)
+	if err != nil {
+		return nil, fmt.Errorf("claude not found: %v", err)
+	}
+
+	rb := make([]byte, 3)
+	rand.Read(rb)
+	base := unsafeName.ReplaceAllString(o.name, "_")
+	if len(base) > 24 {
+		base = base[:24]
+	}
+	name := "tk-" + base + "-" + hex.EncodeToString(rb)
+
+	args := historyLimitArgs()
+	args = append(args, "new-session", "-d", "-P", "-F", "#{pane_id}\t#{socket_path}",
+		"-s", name, "-c", o.dir)
+	for _, e := range o.env {
+		args = append(args, "-e", e)
+	}
+	args = append(args, "-x", "200", "-y", "50")
+	args = append(args, c.limit...)
+	args = append(args, bin)
+	args = append(args, o.args...)
+	if p := strings.TrimSpace(o.prompt); p != "" {
+		args = append(args, "--", p)
+	}
+	out, err := tmuxOutput("", nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	pane, sock, _ := strings.Cut(strings.TrimSpace(out), "\t")
+	return c.store.addStarting(name, pane, sock, o), nil
 }
 
 func (c *controller) handleLaunch(w http.ResponseWriter, r *http.Request) {

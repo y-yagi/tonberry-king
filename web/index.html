@@ -69,7 +69,7 @@ button:disabled { opacity: .5; cursor: default; }
 button.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); font-weight: 600; }
 button.danger { color: var(--danger); }
 button.accent { color: var(--c); border-color: var(--c); font-weight: 600; }
-input[type=text], textarea { font: inherit; width: 100%; padding: 6px 8px; border-radius: 6px;
+input[type=text], input[type=number], textarea { font: inherit; width: 100%; padding: 6px 8px; border-radius: 6px;
   border: 1px solid var(--border); background: var(--bg); color: var(--text); }
 textarea { resize: vertical; min-height: 4.5em; }
 .conn { font-size: 12px; color: var(--muted); }
@@ -188,6 +188,20 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
 #tdForm .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #tdForm .row2 input { width: 100%; box-sizing: border-box; }
 @media (max-width: 600px) { #tdForm .row2 { grid-template-columns: 1fr; } }
+#projDlg { width: min(900px, calc(100vw - 32px)); }
+#projDlg .td-head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+#projDlg .td-head b { flex: 1; font-size: 15px; }
+#pjBody { max-height: min(74vh, 760px); overflow-y: auto; font-size: 13px; }
+#pjBody .pj { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+#pjBody .pj-name { font-weight: 600; font-size: 14px; }
+#pjBody .box { max-height: 22em; }
+#pjBody .pj-task { border-top: 1px solid var(--border); padding: 5px 0; }
+#pjBody .pj-task > summary { color: var(--text); font-size: 13px; }
+#pjBody .pj-task > .box { margin: 4px 0; }
+#pjForm textarea, #pjForm input { width: 100%; }
+#pjForm .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+@media (max-width: 600px) { #pjForm .row2 { grid-template-columns: 1fr; } }
+#projBtn.attention { color: var(--perm); border-color: var(--perm); font-weight: 600; }
 dialog h3 { margin: 0 0 12px; font-size: 15px; }
 dialog label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
 .dlg-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
@@ -229,6 +243,7 @@ body.remote .pc-only { display: none !important; }
   <div class="controls">
     <button class="primary pc-only" id="launchBtn">+ Launch</button>
     <button id="tasksBtn">Tasks</button>
+    <button id="projBtn">Projects</button>
     <label><input type="checkbox" id="hideEnded"> Hide ended</label>
     <button class="pc-only" id="clearEnded">Clear ended</button>
     <button id="notifyBtn">Enable notifications</button>
@@ -363,6 +378,32 @@ body.remote .pc-only { display: none !important; }
   <div class="err" id="tdErr"></div>
 </dialog>
 
+<dialog id="projDlg">
+  <div class="td-head">
+    <b>Projects</b>
+    <button class="pc-only" id="pjNew">+ New project</button>
+    <button id="pjClose" title="Close (Esc)">✕</button>
+  </div>
+  <form id="pjForm" method="dialog" hidden>
+    <div class="hint">A manager agent plans the work; design, develop and test agents carry it out in separate worktrees after you approve the plan. A fresh agent reviews each development task before it is merged. It starts from the last commit of the current branch, without uncommitted changes.</div>
+    <label for="pjGoal">Goal</label>
+    <textarea id="pjGoal" rows="7" required placeholder="What should exist at the end, and how to tell that it works"></textarea>
+    <div class="row2">
+      <div><label for="pjDir">Repository</label><input type="text" id="pjDir" list="dirList" required placeholder="~/src/github.com/..."></div>
+      <div><label for="pjName">Name (by default the first line of the goal)</label><input type="text" id="pjName"></div>
+      <div><label for="pjCheck">Check command (optional; otherwise the manager proposes one)</label><input type="text" id="pjCheck" class="mono" placeholder="go vet ./... && go test ./..."></div>
+      <div><label for="pjArgs">Extra arguments for the working agents (they use Sonnet by default)</label><input type="text" id="pjArgs" placeholder="e.g. --model opus"></div>
+      <div><label for="pjPar">Agents working at the same time (1–8)</label><input type="number" id="pjPar" min="1" max="8" value="2"></div>
+    </div>
+    <div class="dlg-actions">
+      <button type="button" id="pjCancel">Cancel</button>
+      <button type="submit" class="primary" id="pjSubmit">Start planning</button>
+    </div>
+  </form>
+  <div class="err" id="pjErr"></div>
+  <div id="pjBody"></div>
+</dialog>
+
 <dialog id="launchDlg">
   <form id="launchForm" method="dialog">
     <h3>Launch claude</h3>
@@ -488,6 +529,7 @@ function notifyTransitions() {
     for (const s of sessions) {
       const before = prevStatus.get(s.id);
       if (before === s.status) continue;
+      if (s.project_id && s.status !== "waiting_permission") continue; // projects notify on their own
       if (s.status === "waiting_permission" || (s.status === "waiting_input" && (before === "running" || before === "subagents"))) {
         const dir = (s.cwd || "").split("/").pop();
         const n = new Notification(`${LABEL[s.status]}: ${dir}`, {
@@ -633,7 +675,7 @@ function render() {
 
   const groups = new Map();
   for (const s of visible) {
-    const k = s.cwd || "(unknown)";
+    const k = s.project_id ? `project:${s.project_id}` : s.cwd || "(unknown)";
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(s);
   }
@@ -644,6 +686,13 @@ function render() {
   }).sort((a, b) => a.best - b.best || a.cwd.localeCompare(b.cwd));
 
   $("main").innerHTML = sorted.map(({ cwd, list }) => {
+    if (list[0].project_id) {
+      const pj = projects.find((x) => x.id === list[0].project_id);
+      const sum = list.reduce((a, s) => a + (s.cost?.usd || 0), 0);
+      return `<section class="group"><h2><b>◆ ${esc(pj?.name || "Project")}</b>${pj ? `<span>· ${esc(PROJ_LABEL[pj.status])} · ${projProgress(pj)}</span>` : ""}
+        ${sum ? `<span title="Estimated total of the listed sessions at API list prices">· ≈${usd(sum)}</span>` : ""}
+        <button data-act="project">Details</button></h2><div class="cards">${list.map(card).join("")}</div></section>`;
+    }
     const p = home(cwd);
     const i = p.lastIndexOf("/");
     const branch = list.find((s) => s.branch)?.branch;
@@ -682,6 +731,7 @@ $("main").addEventListener("click", (e) => {
   const el = e.target.closest("button[data-act]");
   if (el) {
     if (el.dataset.act === "launch-here") { openLaunch(el.dataset.dir); return; }
+    if (el.dataset.act === "project") { openProjects(); return; }
     if (el.dataset.act === "last") { openLast(el.dataset.id); return; }
     runAction(el.dataset.act, el.dataset.id, el);
     return;
@@ -714,7 +764,7 @@ function closePanel() {
   render();
 }
 $("pClose").addEventListener("click", closePanel);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && panelId && document.activeElement !== $("pText") && document.activeElement !== $("pNote") && !$("launchDlg").open && !$("lastDlg").open && !$("taskDlg").open) closePanel(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && panelId && document.activeElement !== $("pText") && document.activeElement !== $("pNote") && !$("launchDlg").open && !$("lastDlg").open && !$("taskDlg").open && !$("projDlg").open) closePanel(); });
 
 // Full-screen view of the last response.
 let ldFont = Number(store.get("ldFont")) || 14;
@@ -1335,6 +1385,141 @@ $("tdList").addEventListener("click", async (e) => {
   }
 });
 
+// ---- projects ----
+let projects = [];
+let projStatus = null; // id -> status at the last load, for notifications
+let projHtml = "";
+const PROJ_LABEL = { planning: "Planning", approval: "Plan needs approval", running: "Running", review: "Ready for review", done: "Merged", canceled: "Canceled" };
+const PROJ_CLASS = { planning: "starting", approval: "waiting_permission", running: "running", review: "waiting_input", done: "ended", canceled: "ended" };
+const TASK_CLASS = { pending: "ended", running: "running", checking: "compacting", reviewing: "compacting", blocked: "waiting_permission", merged: "waiting_input", canceled: "ended" };
+const projProgress = (p) => `${p.tasks?.filter((t) => t.status === "merged").length || 0}/${p.tasks?.filter((t) => t.status !== "canceled").length || 0} tasks merged`;
+const sessionOf = (tmux) => tmux && sessions.find((s) => s.tmux_session === tmux && s.status !== "ended");
+
+async function loadProjects() {
+  try { setProjects((await (await api("GET", "/api/projects")).json()).projects); } catch (err) { $("pjErr").textContent = err.message; }
+}
+function setProjects(list) {
+  projects = list || [];
+  const waiting = projects.filter((p) => p.status === "approval" || p.status === "review");
+  $("projBtn").textContent = waiting.length ? `Projects (${waiting.length})` : "Projects";
+  $("projBtn").classList.toggle("attention", waiting.length > 0);
+  if (projStatus && "Notification" in window && Notification.permission === "granted") {
+    for (const p of waiting) {
+      if (projStatus.get(p.id) === p.status) continue;
+      const n = new Notification(`${PROJ_LABEL[p.status]}: ${p.name}`, { body: p.report || p.summary || "", tag: `project-${p.id}` });
+      n.onclick = () => { window.focus(); openProjects(); };
+    }
+  }
+  projStatus = new Map(projects.map((p) => [p.id, p.status]));
+  renderProjects();
+  render();
+}
+// Session updates arrive often, so load the projects at most every second.
+let projTimer = null;
+function projectsChanged() {
+  if (!projTimer) projTimer = setTimeout(() => { projTimer = null; loadProjects(); }, projStatus ? 1000 : 0);
+}
+
+function projTask(t) {
+  const s = sessionOf(t.tmux), r = sessionOf(t.review_tmux);
+  const part = (label, text) => text ? `<div class="label">${label}</div><div class="box">${esc(text)}</div>` : "";
+  return `<details class="pj-task" data-key="${esc(t.key)}"><summary><span class="badge s-${TASK_CLASS[t.status]}">${esc(t.status)}</span>
+    <b>${esc(t.id)}</b> <span class="meta">${esc(t.role)}</span> ${esc(t.title)}
+    ${t.deps?.length ? `<span class="meta">after ${esc(t.deps.join(", "))}</span>` : ""}
+    ${t.failures ? `<span class="meta">· sent back ${t.failures}×</span>` : ""}
+    ${t.rejected ? `<span class="meta">· changes requested ${t.rejected}×</span>` : ""}
+    ${s ? `<button type="button" data-act="open" data-id="${esc(s.id)}">Open</button>` : ""}
+    ${r ? `<button type="button" data-act="open" data-id="${esc(r.id)}">Open review</button>` : ""}</summary>
+    ${part("Instructions", t.body)}${part("Last problem", t.problem)}${part("Report", t.report)}${part("Last review", t.review)}</details>`;
+}
+function projCard(p) {
+  const id = esc(p.id);
+  const btn = (act, label, cls = "") => `<button type="button" class="pc-only ${cls}" data-act="${act}" data-id="${id}">${label}</button>`;
+  const mgr = sessionOf(p.manager_tmux);
+  const over = p.status === "done" || p.status === "canceled";
+  const branch = `tonberry/${p.id}/integration`;
+  return `<div class="pj"><div class="row"><span class="badge s-${PROJ_CLASS[p.status]}">${PROJ_LABEL[p.status]}</span>
+      <span class="pj-name">${esc(p.name)}</span><span class="meta">${projProgress(p)}</span></div>
+    <div class="meta">${esc(home(p.dir))} · from ${esc(p.base)} · ${esc(branch)} · up to ${p.max_parallel} at once</div>
+    <details data-key="${id}-goal"><summary>Goal</summary><div class="box">${esc(p.goal)}</div></details>
+    ${p.report ? `<div class="label">Final report</div><div class="box">${esc(p.report)}</div>` : ""}
+    ${p.summary ? `<details data-key="${id}-plan" ${p.status === "approval" ? "open" : ""}><summary>Plan</summary><div class="box">${esc(p.summary)}</div></details>` : ""}
+    ${p.summary || p.check ? `<div class="meta">Check before each merge: ${p.check ? `<code>${esc(p.check)}</code>` : "⚠ none (only merge conflicts are detected)"}</div>` : ""}
+    ${p.tasks?.length ? `<div>${p.tasks.map((t) => projTask({ ...t, key: `${p.id}-${t.id}` })).join("")}</div>` : ""}
+    ${p.log?.length ? `<details data-key="${id}-log"><summary>Log (${p.log.length})</summary><div class="events">${p.log.slice().reverse().map((e) =>
+      `<div><span class="meta">${hhmmss(e.time)}</span><span>${esc(e.name)}</span><span>${esc(e.detail)}</span></div>`).join("")}</div></details>` : ""}
+    <div class="actions">
+      ${p.status === "approval" ? btn("approve", "Approve and start", "primary") : ""}
+      ${p.status === "review" ? btn("merge", `Merge into ${esc(p.base)}`, "primary") : ""}
+      ${mgr ? `<button type="button" data-act="open" data-id="${esc(mgr.id)}">Talk to the manager</button>` : over ? "" : btn("manager", "Restart the manager", "accent s-waiting_permission")}
+      ${over ? btn("remove", "Delete", "danger") : btn("cancel", "Cancel project", "danger")}
+    </div></div>`;
+}
+function renderProjects() {
+  if (!$("projDlg").open) return;
+  const html = projects.length ? projects.slice().reverse().map(projCard).join("") : `<div class="empty">No projects yet.</div>`;
+  if (html === projHtml) return;
+  projHtml = html;
+  // Keep what the user has folded or unfolded, and the scroll position.
+  const open = new Map([...$("pjBody").querySelectorAll("details")].map((d) => [d.dataset.key, d.open]));
+  const top = $("pjBody").scrollTop;
+  $("pjBody").innerHTML = html;
+  for (const d of $("pjBody").querySelectorAll("details")) if (open.has(d.dataset.key)) d.open = open.get(d.dataset.key);
+  $("pjBody").scrollTop = top;
+}
+function openProjects() {
+  $("pjErr").textContent = "";
+  if (!$("projDlg").open) $("projDlg").showModal();
+  renderProjects();
+  loadProjects();
+}
+async function projCall(method, path, body) {
+  $("pjErr").textContent = "";
+  try { setProjects((await (await api(method, path, body)).json()).projects); return true; }
+  catch (err) { $("pjErr").textContent = err.message; return false; }
+}
+$("projBtn").addEventListener("click", openProjects);
+$("pjClose").addEventListener("click", () => $("projDlg").close());
+$("pjNew").addEventListener("click", () => {
+  $("pjForm").hidden = false;
+  if (!$("pjDir").value) $("pjDir").value = store.get("lastDir") || "";
+  loadPrompts(); // fills the directory suggestions
+  $("pjGoal").focus();
+});
+$("pjCancel").addEventListener("click", () => { $("pjForm").hidden = true; });
+$("pjForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if ($("pjSubmit").disabled) return;
+  $("pjSubmit").disabled = true;
+  const ok = await projCall("POST", "/api/projects", { goal: $("pjGoal").value, dir: $("pjDir").value, name: $("pjName").value,
+    check: $("pjCheck").value, worker_args: $("pjArgs").value, max_parallel: Number($("pjPar").value) });
+  $("pjSubmit").disabled = false;
+  if (!ok) return;
+  $("pjForm").reset();
+  $("pjForm").hidden = true;
+  // Show the manager: it may have questions, or a trust prompt for a new repository.
+  const tmux = projects.at(-1)?.manager_tmux;
+  setTimeout(() => { const s = sessionOf(tmux); if (s) { $("projDlg").close(); openPanel(s.id); } }, 300);
+});
+$("pjBody").addEventListener("click", async (e) => {
+  const el = e.target.closest("button[data-act]");
+  if (!el) return;
+  e.preventDefault(); // the button may be inside a <summary>
+  const id = el.dataset.id;
+  if (el.dataset.act === "open") { $("projDlg").close(); openPanel(id); return; }
+  const p = projects.find((x) => x.id === id);
+  const ask = {
+    merge: `Merge the result into ${p.base} in ${home(p.dir)}?`,
+    cancel: `Cancel "${p.name}" and stop all its agents?`,
+    remove: `Delete "${p.name}"? Its worktrees and task branches are removed. The integration branch is kept unless it was merged.`,
+  }[el.dataset.act];
+  if (ask && !confirm(ask)) return;
+  el.disabled = true;
+  if (el.dataset.act === "remove") await projCall("DELETE", `/api/projects/${id}`);
+  else await projCall("POST", `/api/projects/${id}/${el.dataset.act}`, el.dataset.act === "approve" ? { rev: p.plan_rev } : undefined);
+  el.disabled = false;
+});
+
 // ---- plan usage ----
 function usageLimit(label, l, u) {
   if (!l) return "";
@@ -1376,6 +1561,7 @@ function connect() {
     sessions = JSON.parse(ev.data) || [];
     notifyTransitions();
     render();
+    projectsChanged();
     if ($("taskDlg").open && $("tdForm").hidden) loadTasks(); // statuses follow their sessions
   };
   es.onerror = async () => {

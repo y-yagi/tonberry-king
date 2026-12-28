@@ -81,7 +81,8 @@ type Session struct {
 	Launched        bool       `json:"launched,omitempty"`
 	Status          string     `json:"status"`
 	FirstPrompt     string     `json:"first_prompt,omitempty"`
-	Note            string     `json:"note,omitempty"` // free-form memo set from the dashboard
+	Note            string     `json:"note,omitempty"`       // free-form memo set from the dashboard
+	ProjectID       string     `json:"project_id,omitempty"` // the project the session works for; see project.go
 	LastPrompt      string     `json:"last_prompt,omitempty"`
 	Tool            string     `json:"tool,omitempty"`
 	ToolDetail      string     `json:"tool_detail,omitempty"`
@@ -335,6 +336,9 @@ func (s *Store) apply(p map[string]any) {
 			}
 			if cleared {
 				sess.Launched = sess.Launched || o.Launched
+				if o.ProjectID != "" {
+					sess.ProjectID, sess.Note = o.ProjectID, o.Note
+				}
 				sess.PrevTranscripts = append(sess.PrevTranscripts, o.PrevTranscripts...)
 				if o.TranscriptPath != "" && o.TranscriptPath != sess.TranscriptPath {
 					sess.PrevTranscripts = append(sess.PrevTranscripts, o.TranscriptPath)
@@ -368,6 +372,10 @@ func (s *Store) apply(p map[string]any) {
 			if o.Status == StatusStarting && o.TmuxPane == pane && (o.TmuxSocket == "" || o.TmuxSocket == sock) {
 				sess.Launched = true
 				sess.TmuxSession = o.TmuxSession
+				sess.ProjectID = o.ProjectID
+				if sess.Note == "" {
+					sess.Note = o.Note
+				}
 				if sess.FirstPrompt == "" {
 					sess.FirstPrompt = o.FirstPrompt
 				}
@@ -515,11 +523,12 @@ func (s *Store) addEventLocked(sess *Session, e Event) {
 }
 
 // addStarting registers a placeholder session for a launch that has not sent any hook yet.
-func (s *Store) addStarting(name, pane, sock, dir, prompt string) *Session {
+func (s *Store) addStarting(name, pane, sock string, o launchOptions) *Session {
 	now := time.Now()
 	sess := &Session{
-		ID: "launch-" + name, Cwd: dir, TmuxPane: pane, TmuxSocket: sock, TmuxSession: name,
-		Launched: true, Status: StatusStarting, FirstPrompt: truncate(prompt, 200),
+		ID: "launch-" + name, Cwd: o.dir, TmuxPane: pane, TmuxSocket: sock, TmuxSession: name,
+		Launched: true, Status: StatusStarting, FirstPrompt: truncate(o.prompt, 200),
+		Note: truncate(o.note, 200), ProjectID: o.project,
 		StartedAt: now, UpdatedAt: now, StatusSince: now,
 		Events: []Event{{Time: now, Name: "Launch", Detail: "tmux " + name}},
 	}
@@ -527,13 +536,13 @@ func (s *Store) addStarting(name, pane, sock, dir, prompt string) *Session {
 	defer s.mu.Unlock()
 	// Drop ended sessions from the same directory so relaunches don't pile up.
 	for id, x := range s.sessions {
-		if x.Status == StatusEnded && x.Cwd != "" && filepath.Clean(x.Cwd) == dir {
+		if x.Status == StatusEnded && x.Cwd != "" && filepath.Clean(x.Cwd) == o.dir {
 			delete(s.sessions, id)
 		}
 	}
 	s.sessions[sess.ID] = sess
 	s.changedLocked()
-	go s.loadBranch(sess.ID, dir)
+	go s.loadBranch(sess.ID, o.dir)
 	return sess
 }
 
@@ -545,6 +554,26 @@ func (s *Store) get(id string) (Session, bool) {
 		return Session{}, false
 	}
 	return *x, true
+}
+
+// byTmuxSession finds a session by its tmux session name, which stays the same
+// when the session ID changes (at startup and on /clear).
+func (s *Store) byTmuxSession(name string) (Session, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, x := range s.sessions {
+		if name != "" && x.TmuxSession == name {
+			return *x, true
+		}
+	}
+	return Session{}, false
+}
+
+// poke makes the open dashboards refresh.
+func (s *Store) poke() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changedLocked()
 }
 
 func (s *Store) logEvent(id, name, detail string) {
@@ -1017,6 +1046,11 @@ func serve(cfg serveConfig) error {
 	prompts := newPromptStore(filepath.Join(filepath.Dir(cfg.statePath), "prompts.json"))
 	tasks := newTaskStore(filepath.Join(filepath.Dir(cfg.statePath), "tasks.json"))
 	ctl := &controller{store: store, claudeBin: cfg.claudeBin, limit: limit, prompts: prompts, tasks: tasks}
+	projects, err := newOrchestrator(ctl, filepath.Dir(cfg.statePath), cfg.addr)
+	if err != nil {
+		return err
+	}
+	ctl.projects = projects
 	pcToken := func() string { return token }
 	mux := newMux(store, ctl, false, func(r *http.Request) bool { return tokenMatches(r, pcToken()) })
 
@@ -1041,12 +1075,14 @@ func serve(cfg serveConfig) error {
 		}
 	}()
 
+	go projects.run(ctx)
+
 	// Request contexts derive from ctx, so open event streams end on shutdown
 	// instead of holding Shutdown until its timeout.
 	baseCtx := func(net.Listener) context.Context { return ctx }
 	servers := []*http.Server{{Addr: cfg.addr, Handler: guard(loopbackHostOK, pcToken, mux), ReadHeaderTimeout: 5 * time.Second, BaseContext: baseCtx}}
 	if remote {
-		rctl := &controller{store: store, claudeBin: cfg.claudeBin, remote: true, tasks: tasks}
+		rctl := &controller{store: store, claudeBin: cfg.claudeBin, remote: true, tasks: tasks, projects: projects}
 		rmux := newMux(store, rctl, true, remoteStillAuthorized)
 		servers = append(servers, &http.Server{Addr: cfg.remoteAddr, Handler: remoteHandler(cfg.remoteHost, rmux), ReadHeaderTimeout: 5 * time.Second, BaseContext: baseCtx})
 	}

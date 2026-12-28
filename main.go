@@ -39,6 +39,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "agent":
+		if err := runAgent(os.Args[2:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "url":
 		fs := flag.NewFlagSet("url", flag.ExitOnError)
 		remote := fs.Bool("remote", false, "print the URL for the phone (remote listener)")
@@ -89,6 +94,7 @@ func usage() {
   tonberry-king hooks-config [-handoff]                     print hooks snippet for ~/.claude/settings.json
   tonberry-king handoff install-skill [-force]              install the /handoff skill into ~/.claude/skills
   tonberry-king handoff path|reserve|cancel|wait            (used from the /handoff skill)
+  tonberry-king agent status|plan|add|...                   (used by the agents of a project)
 
 -handoff enables the handoff feature: loading the note after /clear, the
 automatic /clear, and the warning about a large context.`)
