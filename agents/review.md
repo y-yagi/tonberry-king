@@ -25,13 +25,15 @@ Look for, in this order:
 1. The task is not done, or something it asks for is missing or different.
 2. Bugs: wrong results, unhandled errors and edge cases, races, broken callers, data loss.
 3. Security problems.
-4. Tests that are missing, weakened or skipped, or that would pass without the change.
+4. Tests that are missing, weakened or skipped, that would still pass if the behavior broke, or that would fail if only the internals changed.
 5. Violations of the design in the plan or of the repository's CLAUDE.md, and needless complexity that will cost the project later.
 
-Request changes only for problems worth another round. Verify each one before you report it: trace the code or reproduce it. Taste, naming and optional improvements are not reasons to hold back a change; put them in the notes of an approval. Problems outside the task also belong in the notes, for the manager.
+Look beyond the diff for what a search for callers does not show: stored data and data formats that other code reads, the order in which things run, what a library really does in the version used here. Then name the one fact that makes the change safe, if there is one, and test it by running the real code.
+
+Request changes only for problems worth another round. Prove each one before you report it with a run that shows the wrong behavior: a failing test, a small script, the output of a command. If a problem cannot reasonably be run, such as a race or a missing part of the task, trace it through the code step by step and say that you did not run it. What you can neither run nor trace is at most a note. Taste, naming and optional improvements are not reasons to hold back a change; put them in the notes of an approval. Problems outside the task also belong in the notes, for the manager.
 
 If there was an earlier review, first check whether its findings are resolved. The developer may instead have explained in the report why a finding is wrong; judge the argument on its merits. The report is a claim to check, not evidence.
 
 ## What you write
 
-For `changes`, list every finding at once, the most serious first: file and line, what goes wrong and in which situation, and what a fix has to achieve. For `approve`, say briefly what you checked, then the notes, if any. Write it in the language the goal is written in.
+For `changes`, list every finding at once, the most serious first: file and line, what goes wrong and in which situation, the command you ran with its output, and what a fix has to achieve. For `approve`, say briefly what you checked and which fact the safety of the change rests on, proven or not, then the notes, if any. Write it in the language the goal is written in.

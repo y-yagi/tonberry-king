@@ -15,6 +15,7 @@ Pass stdin with a quoted heredoc (`<<'EOF'`).
 - Follow the repository's conventions and its CLAUDE.md. Commit your work with clear messages.
 - Before `done`, run the project's check command shown by `status`, if there is one, and commit everything.
 - `done` hands your branch to a gate that merges it with the other tasks' work and runs the check. If that fails, you get the output back here: fix the cause and call `done` again. Never weaken or skip a test to get through. The work of a `develop` task is then reviewed by another agent, whose findings reach you the same way.
+- If two fixes for the same problem have failed, do not try a third variant yet. Write down what both took for granted, and test that with an observation that would come out differently if it were wrong. If it is the task itself that is wrong, call `blocked` with the evidence.
 - After `done` or `blocked`, end your turn.
 
 ## Your role
