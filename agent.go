@@ -38,9 +38,17 @@ func runAgent(args []string, in io.Reader, out io.Writer) error {
 	if len(args) == 0 {
 		args = []string{"status"}
 	}
+	if len(args) == 1 && args[0] == "verification-guide" {
+		b, err := skillFS.ReadFile("skills/" + verificationSkill + "/SKILL.md")
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(b)
+		return err
+	}
 	stdin, ok := agentStdin[args[0]]
 	if !ok || len(args) > 2 {
-		return errors.New("usage: tonberry-king agent status|show|plan|add|update|message|retry|cancel|complete|done|blocked|approve|changes [task]")
+		return errors.New("usage: tonberry-king agent status|show|plan|add|update|message|retry|cancel|complete|done|blocked|approve|changes|verification-guide [task]")
 	}
 	var req agentRequest
 	if len(args) == 2 {

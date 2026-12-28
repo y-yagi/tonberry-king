@@ -1,7 +1,6 @@
 package main
 
 import (
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,9 +17,6 @@ import (
 // the note. Claude writes the note following the embedded skill; the hook
 // (with -handoff) injects it after /clear and warns about a large context; the
 // server types /clear into the tmux pane.
-
-//go:embed skills/handoff/SKILL.md
-var handoffSkill string
 
 const (
 	handoffMaxAge       = 24 * time.Hour // older notes are considered stale and not loaded
@@ -94,19 +90,7 @@ func runHandoff(args []string, addr string, out io.Writer) error {
 		time.Sleep(time.Duration(envInt("HANDOFF_WAIT_SECONDS", 10)) * time.Second)
 		fmt.Fprintln(out, "待機終了: 停止依頼がなければ handoff スキルを実行してください")
 	case "install-skill":
-		exe, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		path, err := installHandoffSkill(home, exe, len(args) > 1 && args[1] == "-force")
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(out, path)
+		return runInstallSkill(append([]string{"handoff"}, args[1:]...), out)
 	default:
 		return fmt.Errorf("unknown handoff command: %s", args[0])
 	}
@@ -128,29 +112,6 @@ func serverUp(addr string) bool {
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
-
-// installHandoffSkill writes the embedded skill to ~/.claude/skills/handoff. It
-// never writes through a symlink and keeps a differing file unless force is set.
-func installHandoffSkill(home, exe string, force bool) (string, error) {
-	dir := filepath.Join(home, ".claude", "skills", "handoff")
-	path := filepath.Join(dir, "SKILL.md")
-	for _, p := range []string{dir, path} {
-		if st, err := os.Lstat(p); err == nil && st.Mode()&os.ModeSymlink != 0 {
-			return "", fmt.Errorf("%s is a symlink; remove it first", p)
-		}
-	}
-	if unsafeName.MatchString(strings.NewReplacer("/", "", ".", "").Replace(exe)) {
-		exe = shellQuote(exe)
-	}
-	text := strings.ReplaceAll(handoffSkill, "{{exe}}", exe)
-	if old, err := os.ReadFile(path); err == nil && string(old) != text && !force {
-		return "", fmt.Errorf("%s already exists and differs; use -force to overwrite", path)
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	return path, os.WriteFile(path, []byte(text), 0o644)
-}
 
 // takeClearReservation consumes this pane's reservation, if any.
 func takeClearReservation() bool {

@@ -90,7 +90,7 @@ func TestReserveIsPerPane(t *testing.T) {
 
 func TestInstallHandoffSkill(t *testing.T) {
 	home := t.TempDir()
-	path, err := installHandoffSkill(home, "/opt/tonberry-king", false)
+	path, err := installSkill(home, "handoff", "/opt/tonberry-king", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,17 +99,17 @@ func TestInstallHandoffSkill(t *testing.T) {
 		t.Fatal("exe not filled in")
 	}
 	os.WriteFile(path, []byte("mine"), 0o644)
-	if _, err := installHandoffSkill(home, "/opt/tonberry-king", false); err == nil {
+	if _, err := installSkill(home, "handoff", "/opt/tonberry-king", false); err == nil {
 		t.Fatal("overwrote a modified skill")
 	}
-	if _, err := installHandoffSkill(home, "/opt/tonberry-king", true); err != nil {
+	if _, err := installSkill(home, "handoff", "/opt/tonberry-king", true); err != nil {
 		t.Fatal(err)
 	}
 
 	home = t.TempDir()
 	os.MkdirAll(filepath.Join(home, ".claude", "skills"), 0o755)
 	os.Symlink(t.TempDir(), filepath.Join(home, ".claude", "skills", "handoff"))
-	if _, err := installHandoffSkill(home, "/opt/tonberry-king", true); err == nil {
+	if _, err := installSkill(home, "handoff", "/opt/tonberry-king", true); err == nil {
 		t.Fatal("wrote through a symlink")
 	}
 }

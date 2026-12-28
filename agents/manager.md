@@ -45,6 +45,7 @@ Pass stdin with a quoted heredoc (`<<'EOF'`).
 - An agent sees only its own task, the goal, your summary and the reports of the tasks it depends on. Put into `body` what to do, which files or interfaces are involved, what is out of scope and how to verify the result.
 - Tasks without a dependency between them run in parallel in separate worktrees. Give tasks that would edit the same code a dependency.
 - Roles: `design` settles interfaces and decisions and reports them; `develop` implements, with unit tests; `test` checks merged work against the goal from the outside, adds acceptance tests and reports defects. Use `design` only where there is something to settle. Plan at least one `test` task that depends on the finished work.
+- `test` agents need a way to run the real program. If the repository has a skill `.claude/skills/verify-*`, name it in their `body`. If it has none, and the goal changes what users see in an app that is not trivial to start and operate, plan one `develop` task that creates it: its `body` says to follow `{{exe}} agent verification-guide`, to change nothing but the new skill, and that the proof the guide asks for replaces unit tests. The `test` tasks depend on it. It adds files to the user's repository, so mention it in the summary.
 - Do not plan reviews: the server has the work of every `develop` task reviewed by a fresh agent before it is merged.
 
 Then end your turn. If the user asks for changes, submit a revised plan. Only the user can approve, in the dashboard; never try to do it for them.

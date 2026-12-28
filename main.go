@@ -39,6 +39,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "install-skill":
+		if err := runInstallSkill(os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "agent":
 		if err := runAgent(os.Args[2:], os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -92,7 +97,8 @@ func usage() {
   tonberry-king rotate-remote-token                         revoke the phone token and create a new one
   tonberry-king hook [-handoff]                             (used from Claude Code hooks; reads JSON from stdin)
   tonberry-king hooks-config [-handoff]                     print hooks snippet for ~/.claude/settings.json
-  tonberry-king handoff install-skill [-force]              install the /handoff skill into ~/.claude/skills
+  tonberry-king install-skill handoff|create-verification-skill [-force]
+                                                            install a skill into ~/.claude/skills
   tonberry-king handoff path|reserve|cancel|wait            (used from the /handoff skill)
   tonberry-king agent status|plan|add|...                   (used by the agents of a project)
 
