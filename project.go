@@ -42,7 +42,8 @@ const (
 
 	maxProjectTasks    = 100 // bounds a manager that keeps adding tasks
 	maxProjectParallel = 8
-	defaultParallel    = 2
+	defaultMaxParallel = 4
+	defaultParallel    = 2 // unless the manager decides otherwise
 	maxProjectLog      = 200
 )
 
@@ -81,7 +82,9 @@ type Project struct {
 	Dir         string         `json:"dir"`  // top of the user's working tree
 	Base        string         `json:"base"` // branch the project started from
 	Check       string         `json:"check"`
-	MaxParallel int            `json:"max_parallel"`
+	MaxParallel int            `json:"max_parallel"`           // the user's limit
+	Parallel    int            `json:"parallel,omitempty"`     // the manager's choice; 0 in projects from before it had one
+	ParallelWhy string         `json:"parallel_why,omitempty"` // its reason
 	WorkerArgs  string         `json:"worker_args,omitempty"`
 	Status      string         `json:"status"`
 	Summary     string         `json:"summary,omitempty"` // the manager's design summary
@@ -144,6 +147,52 @@ func (p *Project) depsMerged(t *ProjectTask) bool {
 	return true
 }
 
+// parallel is how many tasks may be active at once.
+func (p *Project) parallel() int {
+	if p.Parallel == 0 {
+		return p.MaxParallel
+	}
+	return min(p.Parallel, p.MaxParallel)
+}
+
+// setParallel records the manager's choice, which has to respect the user's
+// limit. Agents that are already at work go on when it is lowered.
+func (p *Project) setParallel(n int, why string) error {
+	if n < 1 || n > p.MaxParallel {
+		return fmt.Errorf("parallel must be between 1 and %d, the user's limit", p.MaxParallel)
+	}
+	p.Parallel, p.ParallelWhy = n, strings.TrimSpace(why)
+	return nil
+}
+
+// setLimit changes the user's limit. The manager is told, because a higher
+// limit has no effect until it makes use of it.
+func (p *Project) setLimit(n int) error {
+	if p.finished() {
+		return errors.New("the project has finished")
+	}
+	if err := checkLimit(n); err != nil {
+		return err
+	}
+	if n == p.MaxParallel {
+		return nil
+	}
+	if p.Parallel == 0 { // keep an old project from growing by itself
+		p.Parallel = p.MaxParallel
+	}
+	p.MaxParallel = n
+	p.log("Limit", fmt.Sprintf("at most %d agents at once", n))
+	p.notify("The user changed the limit of agents working at once to %d. Now up to %d work at once. Change that only if the tasks call for it.", n, p.parallel())
+	return nil
+}
+
+func checkLimit(n int) error {
+	if n < 1 || n > maxProjectParallel {
+		return fmt.Errorf("the limit of parallel agents must be between 1 and %d", maxProjectParallel)
+	}
+	return nil
+}
+
 // nextTask returns a task that can start now, or nil.
 func (p *Project) nextTask() *ProjectTask {
 	if p.Status != ProjectRunning {
@@ -155,7 +204,7 @@ func (p *Project) nextTask() *ProjectTask {
 			n++
 		}
 	}
-	if n >= p.MaxParallel {
+	if n >= p.parallel() {
 		return nil
 	}
 	for _, t := range p.Tasks {

@@ -466,6 +466,100 @@ func TestProjectStuckAgents(t *testing.T) {
 	}
 }
 
+// The manager chooses how many agents work at once, within the user's limit.
+func TestProjectParallel(t *testing.T) {
+	e := newProjectEnv(t)
+	p, err := e.o.create(projectRequest{Dir: e.repo, Goal: "build it", MaxParallel: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var specs []string
+	for i := 1; i <= 5; i++ {
+		specs = append(specs, fmt.Sprintf(`{"id":"t%d","role":"test","title":"t","body":"b"}`, i))
+	}
+	tasks := `"tasks":[` + strings.Join(specs, ",") + `]}`
+	running := func(want int) {
+		t.Helper()
+		e.step(p.ID)
+		n := 0
+		for _, x := range e.get(p.ID).Tasks {
+			if x.active() {
+				n++
+			}
+		}
+		if n != want {
+			t.Fatalf("%d tasks are active, want %d", n, want)
+		}
+	}
+	limit := func(n string) int {
+		w := httptest.NewRecorder()
+		e.mux.ServeHTTP(w, httptest.NewRequest("POST", "/api/projects/"+p.ID+"/limit", strings.NewReader(`{"max_parallel":`+n+`}`)))
+		return w.Code
+	}
+
+	for _, n := range []string{"0", "-1", "4"} {
+		if code, _ := e.agent(p.Token, "plan", "", `{"summary":"s","parallel":`+n+`,`+tasks); code == 200 {
+			t.Fatalf("a plan with parallel %s was accepted", n)
+		}
+	}
+	e.must(p.Token, "plan", "", `{"summary":"s","parallel":1,"parallel_why":"slow build",`+tasks)
+	if got := e.get(p.ID); got.parallel() != 1 || got.ParallelWhy != "slow build" {
+		t.Fatalf("plan: %d %q", got.parallel(), got.ParallelWhy)
+	}
+	e.must(p.Token, "plan", "", `{"summary":"s",`+tasks) // a new plan replaces the old choice
+	if got := e.get(p.ID); got.parallel() != 2 || got.ParallelWhy != "" {
+		t.Fatalf("default: %d %q", got.parallel(), got.ParallelWhy)
+	}
+	if code, _ := e.agent(p.Token, "parallel", "3", "r"); code == 200 {
+		t.Fatal("changed outside the plan before the approval")
+	}
+	if _, err := e.o.approve(p.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	running(2)
+
+	for _, n := range []string{"4", "0", "", "x"} {
+		if code, _ := e.agent(p.Token, "parallel", n, "r"); code == 200 {
+			t.Fatalf("parallel %q was accepted", n)
+		}
+	}
+	if code, _ := e.agent(e.get(p.ID).Tasks[0].Token, "parallel", "3", "r"); code == 200 {
+		t.Fatal("a worker changed it")
+	}
+	e.must(p.Token, "parallel", "3", "independent tasks")
+	running(3)
+
+	// Raising the limit starts nothing by itself, but the manager hears of it.
+	for _, n := range []string{"0", "9"} {
+		if limit(n) == 200 {
+			t.Fatalf("limit %s was accepted", n)
+		}
+	}
+	if code := limit("4"); code != 200 {
+		t.Fatalf("limit = %d", code)
+	}
+	running(3)
+	if in := strings.Join(e.get(p.ID).Inbox, "\n"); !strings.Contains(in, "to 4") {
+		t.Fatalf("inbox: %s", in)
+	}
+
+	// A lower limit wins over the manager's choice and stops nobody.
+	if code := limit("1"); code != 200 {
+		t.Fatalf("limit = %d", code)
+	}
+	running(3)
+	if n := func() int { p := e.get(p.ID); return p.parallel() }(); n != 1 {
+		t.Fatalf("parallel = %d", n)
+	}
+	e.must(p.Token, "cancel", "t1", "")
+	running(2)
+
+	// Projects saved by earlier versions keep using their whole limit.
+	if old := (&Project{MaxParallel: 5}); old.parallel() != 5 {
+		t.Fatalf("old project: %d", old.parallel())
+	}
+}
+
 func TestAddTasksValidation(t *testing.T) {
 	ok := taskSpec{ID: "t1", Role: RoleDevelop, Title: "a", Body: "b"}
 	for name, specs := range map[string][]taskSpec{
@@ -508,7 +602,7 @@ func TestProjectRoutes(t *testing.T) {
 			t.Fatal("the list contains agent tokens")
 		}
 	}
-	for _, path := range []string{"/api/projects", "/api/projects/" + p.ID + "/cancel", "/api/projects/" + p.ID + "/approve", "/agent/status"} {
+	for _, path := range []string{"/api/projects", "/api/projects/" + p.ID + "/cancel", "/api/projects/" + p.ID + "/approve", "/api/projects/" + p.ID + "/limit", "/agent/status"} {
 		if w := do(remote, "POST", path); w.Code != http.StatusNotFound && w.Code != http.StatusMethodNotAllowed {
 			t.Errorf("remote POST %s = %d", path, w.Code)
 		}

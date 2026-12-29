@@ -393,7 +393,7 @@ body.remote .pc-only { display: none !important; }
       <div><label for="pjName">Name (by default the first line of the goal)</label><input type="text" id="pjName"></div>
       <div><label for="pjCheck">Check command (optional; otherwise the manager proposes one)</label><input type="text" id="pjCheck" class="mono" placeholder="go vet ./... && go test ./..."></div>
       <div><label for="pjArgs">Extra arguments for the working agents (they use Sonnet by default)</label><input type="text" id="pjArgs" placeholder="e.g. --model opus"></div>
-      <div><label for="pjPar">Agents working at the same time (1–8)</label><input type="number" id="pjPar" min="1" max="8" value="2"></div>
+      <div><label for="pjPar">Limit of agents working at the same time (1–8)</label><input type="number" id="pjPar" min="1" max="8" value="4"></div>
     </div>
     <div class="dlg-actions">
       <button type="button" id="pjCancel">Cancel</button>
@@ -1440,11 +1440,12 @@ function projCard(p) {
   const branch = `tonberry/${p.id}/integration`;
   return `<div class="pj"><div class="row"><span class="badge s-${PROJ_CLASS[p.status]}">${PROJ_LABEL[p.status]}</span>
       <span class="pj-name">${esc(p.name)}</span><span class="meta">${projProgress(p)}</span></div>
-    <div class="meta">${esc(home(p.dir))} · from ${esc(p.base)} · ${esc(branch)} · up to ${p.max_parallel} at once</div>
+    <div class="meta">${esc(home(p.dir))} · from ${esc(p.base)} · ${esc(branch)} · up to ${Math.min(p.parallel || p.max_parallel, p.max_parallel)} at once (limit ${p.max_parallel})</div>
     <details data-key="${id}-goal"><summary>Goal</summary><div class="box">${esc(p.goal)}</div></details>
     ${p.report ? `<div class="label">Final report</div><div class="box">${esc(p.report)}</div>` : ""}
     ${p.summary ? `<details data-key="${id}-plan" ${p.status === "approval" ? "open" : ""}><summary>Plan</summary><div class="box">${esc(p.summary)}</div></details>` : ""}
     ${p.summary || p.check ? `<div class="meta">Check before each merge: ${p.check ? `<code>${esc(p.check)}</code>` : "⚠ none (only merge conflicts are detected)"}</div>` : ""}
+    ${p.parallel_why ? `<div class="meta">Up to ${Math.min(p.parallel, p.max_parallel)} agents at once: ${esc(p.parallel_why)}</div>` : ""}
     ${p.tasks?.length ? `<div>${p.tasks.map((t) => projTask({ ...t, key: `${p.id}-${t.id}` })).join("")}</div>` : ""}
     ${p.log?.length ? `<details data-key="${id}-log"><summary>Log (${p.log.length})</summary><div class="events">${p.log.slice().reverse().map((e) =>
       `<div><span class="meta">${hhmmss(e.time)}</span><span>${esc(e.name)}</span><span>${esc(e.detail)}</span></div>`).join("")}</div></details>` : ""}
@@ -1452,6 +1453,7 @@ function projCard(p) {
       ${p.status === "approval" ? btn("approve", "Approve and start", "primary") : ""}
       ${p.status === "review" ? btn("merge", `Merge into ${esc(p.base)}`, "primary") : ""}
       ${mgr ? `<button type="button" data-act="open" data-id="${esc(mgr.id)}">Talk to the manager</button>` : over ? "" : btn("manager", "Restart the manager", "accent s-waiting_permission")}
+      ${over ? "" : btn("limit", "Change limit")}
       ${over ? btn("remove", "Delete", "danger") : btn("cancel", "Cancel project", "danger")}
     </div></div>`;
 }
@@ -1514,9 +1516,15 @@ $("pjBody").addEventListener("click", async (e) => {
     remove: `Delete "${p.name}"? Its worktrees and task branches are removed. The integration branch is kept unless it was merged.`,
   }[el.dataset.act];
   if (ask && !confirm(ask)) return;
+  let body = el.dataset.act === "approve" ? { rev: p.plan_rev } : undefined;
+  if (el.dataset.act === "limit") {
+    const n = prompt("Limit of agents working at the same time (1–8). The manager decides how many it uses.", p.max_parallel);
+    if (n === null) return;
+    body = { max_parallel: Number(n) };
+  }
   el.disabled = true;
   if (el.dataset.act === "remove") await projCall("DELETE", `/api/projects/${id}`);
-  else await projCall("POST", `/api/projects/${id}/${el.dataset.act}`, el.dataset.act === "approve" ? { rev: p.plan_rev } : undefined);
+  else await projCall("POST", `/api/projects/${id}/${el.dataset.act}`, body);
   el.disabled = false;
 });
 

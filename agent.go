@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,7 +26,7 @@ type agentRequest struct {
 // agentStdin lists the commands and whether they read stdin.
 var agentStdin = map[string]bool{
 	"status": false, "show": false, "retry": false, "cancel": false,
-	"plan": true, "add": true, "update": true, "message": true, "complete": true,
+	"plan": true, "add": true, "parallel": true, "update": true, "message": true, "complete": true,
 	"done": true, "blocked": true, "approve": true, "changes": true,
 }
 
@@ -48,7 +49,7 @@ func runAgent(args []string, in io.Reader, out io.Writer) error {
 	}
 	stdin, ok := agentStdin[args[0]]
 	if !ok || len(args) > 2 {
-		return errors.New("usage: tonberry-king agent status|show|plan|add|update|message|retry|cancel|complete|done|blocked|approve|changes|verification-guide [task]")
+		return errors.New("usage: tonberry-king agent status|show|plan|add|update|message|retry|cancel|parallel|complete|done|blocked|approve|changes|verification-guide [task or number]")
 	}
 	var req agentRequest
 	if len(args) == 2 {
@@ -123,9 +124,11 @@ func (o *orchestrator) handleAgent(w http.ResponseWriter, r *http.Request) {
 
 // planInput is what `agent plan` reads.
 type planInput struct {
-	Summary string     `json:"summary"`
-	Check   string     `json:"check"`
-	Tasks   []taskSpec `json:"tasks"`
+	Summary     string     `json:"summary"`
+	Check       string     `json:"check"`
+	Parallel    *int       `json:"parallel"`
+	ParallelWhy string     `json:"parallel_why"`
+	Tasks       []taskSpec `json:"tasks"`
 }
 
 func decodeStrict(s string, v any) error {
@@ -171,6 +174,13 @@ func (o *orchestrator) managerCommand(p Project, command string, req agentReques
 			if strings.TrimSpace(in.Summary) == "" {
 				return errors.New("summary is required")
 			}
+			n := min(defaultParallel, p.MaxParallel)
+			if in.Parallel != nil {
+				n = *in.Parallel
+			}
+			if err := p.setParallel(n, in.ParallelWhy); err != nil {
+				return err
+			}
 			p.Tasks = nil
 			if err := p.addTasks(in.Tasks); err != nil {
 				return err
@@ -185,6 +195,26 @@ func (o *orchestrator) managerCommand(p Project, command string, req agentReques
 			return nil
 		})
 		return "The plan was submitted. Give the user a short overview, then end your turn; they approve it in the dashboard.", err
+
+	case "parallel":
+		n, err := strconv.Atoi(req.Task)
+		if err != nil {
+			return "", errors.New("usage: parallel <number>, with the reason on stdin")
+		}
+		cur, err := o.update(p.ID, func(p *Project) error {
+			if p.Status != ProjectRunning {
+				return errors.New("no approved plan is running; before the approval, set it in the plan")
+			}
+			if err := p.setParallel(n, req.Input); err != nil {
+				return err
+			}
+			p.log("Parallel", fmt.Sprintf("%d at once: %s", n, p.ParallelWhy))
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("Up to %d agents work at once from now on. Agents that are already at work are not stopped.", cur.parallel()), nil
 
 	case "add":
 		var in []taskSpec
@@ -363,8 +393,8 @@ func managerStatus(p Project) string {
 		ProjectRunning:  "The server starts, checks and merges the tasks, and has the work of developers reviewed. Deal with blocked tasks; otherwise end your turn.",
 		ProjectReview:   "The user is reviewing the result. Use add if they want changes.",
 	}[p.Status]
-	return fmt.Sprintf("Project: %s\nStatus: %s. %s\nRepository: %s (started from %s)\nIntegration branch: %s\nCheck command: %s\nParallel agents: %d\n\n## Goal\n%s\n\n## Plan summary\n%s\n\n## Tasks\n%s",
-		p.Name, p.Status, next, p.Dir, p.Base, p.integration(), orNone(p.Check), p.MaxParallel, p.Goal, orNone(p.Summary), orNone(taskTable(p)))
+	return fmt.Sprintf("Project: %s\nStatus: %s. %s\nRepository: %s (started from %s)\nIntegration branch: %s\nCheck command: %s\nAgents working at once: up to %d (the user's limit is %d)\n\n## Goal\n%s\n\n## Plan summary\n%s\n\n## Tasks\n%s",
+		p.Name, p.Status, next, p.Dir, p.Base, p.integration(), orNone(p.Check), p.parallel(), p.MaxParallel, p.Goal, orNone(p.Summary), orNone(taskTable(p)))
 }
 
 func describeTask(p Project, t ProjectTask) string {

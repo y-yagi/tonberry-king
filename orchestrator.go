@@ -128,10 +128,10 @@ func (o *orchestrator) create(req projectRequest) (Project, error) {
 		return Project{}, errors.New("the repository has no commits yet")
 	}
 	if req.MaxParallel == 0 {
-		req.MaxParallel = defaultParallel
+		req.MaxParallel = defaultMaxParallel
 	}
-	if req.MaxParallel < 1 || req.MaxParallel > maxProjectParallel {
-		return Project{}, fmt.Errorf("parallel agents must be between 1 and %d", maxProjectParallel)
+	if err := checkLimit(req.MaxParallel); err != nil {
+		return Project{}, err
 	}
 	token, err := newToken()
 	if err != nil {
@@ -145,7 +145,7 @@ func (o *orchestrator) create(req projectRequest) (Project, error) {
 	rand.Read(rb)
 	now := time.Now()
 	p := Project{ID: hex.EncodeToString(rb), Name: truncate(name, 80), Goal: goal, Dir: dir, Base: base,
-		Check: strings.TrimSpace(req.Check), MaxParallel: req.MaxParallel, WorkerArgs: strings.TrimSpace(req.WorkerArgs),
+		Check: strings.TrimSpace(req.Check), MaxParallel: req.MaxParallel, Parallel: min(defaultParallel, req.MaxParallel), WorkerArgs: strings.TrimSpace(req.WorkerArgs),
 		Status: ProjectPlanning, Token: token, CreatedAt: now, UpdatedAt: now}
 	p.log("Created", "from "+base)
 
@@ -382,6 +382,17 @@ func (o *orchestrator) routes(mux *http.ServeMux, remote bool) {
 			return
 		}
 		_, err := o.approve(r.PathValue("id"), req.Rev)
+		reply(w, err)
+	})
+	mux.HandleFunc("POST /api/projects/{id}/limit", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			MaxParallel int `json:"max_parallel"`
+		}
+		if err := readJSON(r, &req); err != nil {
+			fail(w, http.StatusBadRequest, err)
+			return
+		}
+		_, err := o.update(r.PathValue("id"), func(p *Project) error { return p.setLimit(req.MaxParallel) })
 		reply(w, err)
 	})
 	for name, fn := range map[string]func(string) (Project, error){
