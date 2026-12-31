@@ -99,7 +99,7 @@ func usage() {
   tonberry-king hooks-config [-handoff]                     print hooks snippet for ~/.claude/settings.json
   tonberry-king install-skill handoff|create-verification-skill [-force]
                                                             install a skill into ~/.claude/skills
-  tonberry-king handoff path|reserve|cancel|wait            (used from the /handoff skill)
+  tonberry-king handoff path|reserve [-stop]|cancel|wait    (used from the /handoff skill)
   tonberry-king agent status|plan|add|...                   (used by the agents of a project)
 
 -handoff enables the handoff feature: loading the note after /clear, the

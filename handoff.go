@@ -20,7 +20,12 @@ import (
 
 const (
 	handoffMaxAge       = 24 * time.Hour // older notes are considered stale and not loaded
-	handoffResumePrompt = "引き継ぎ資料の「次にやること」から作業を再開してください"
+	handoffResumePrompt = "(tonberry-king の自動入力)引き継ぎ資料の「次にやること」から作業を再開してください。資料に停止や再開前の確認の指示があれば、そちらを優先してください"
+
+	// handoffStopLine heads a note written after the user asked to stop working:
+	// the next session must not go on by itself.
+	handoffStopLine = "<!-- tonberry-king: stopped by the user -->"
+	handoffStopMark = "stop" // content of a reservation that must not resume
 )
 
 // Delays around the automatic /clear; variables so tests can shorten them.
@@ -55,7 +60,7 @@ func envInt(k string, def int) int {
 // runHandoff implements the subcommands the skill calls.
 func runHandoff(args []string, addr string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: tonberry-king handoff path|reserve|cancel|wait|install-skill [-force]")
+		return errors.New("usage: tonberry-king handoff path|reserve [-stop]|cancel|wait|install-skill [-force]")
 	}
 	tmux, pane := os.Getenv("TMUX"), os.Getenv("TMUX_PANE")
 	switch args[0] {
@@ -69,6 +74,16 @@ func runHandoff(args []string, addr string, out io.Writer) error {
 		}
 		fmt.Fprintln(out, handoffNotePath(cwd))
 	case "reserve":
+		mark := ""
+		switch {
+		case len(args) == 2 && args[1] == "-stop":
+			if err := markNoteStopped(); err != nil {
+				return err
+			}
+			mark = handoffStopMark
+		case len(args) > 1:
+			return errors.New("usage: tonberry-king handoff reserve [-stop]")
+		}
 		if pane == "" || !serverUp(addr) {
 			fmt.Fprintln(out, "manual")
 			return nil
@@ -77,7 +92,7 @@ func runHandoff(args []string, addr string, out io.Writer) error {
 		if err := os.MkdirAll(filepath.Dir(marker), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(marker, nil, 0o600); err != nil {
+		if err := os.WriteFile(marker, []byte(mark), 0o600); err != nil {
 			return err
 		}
 		fmt.Fprintln(out, "auto")
@@ -113,10 +128,36 @@ func serverUp(addr string) bool {
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// takeClearReservation consumes this pane's reservation, if any.
-func takeClearReservation() bool {
+// markNoteStopped puts handoffStopLine at the top of this directory's note.
+func markNoteStopped() error {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	path := handoffNotePath(cwd)
+	note, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("save the note before reserving: %w", err)
+	}
+	if strings.HasPrefix(string(note), handoffStopLine) {
+		return nil
+	}
+	return os.WriteFile(path, append([]byte(handoffStopLine+"\n\n"), note...), 0o600)
+}
+
+// takeClearReservation consumes this pane's reservation, if any. resume is
+// false when the user asked to stop working.
+func takeClearReservation() (reserved, resume bool) {
 	pane := os.Getenv("TMUX_PANE")
-	return pane != "" && os.Remove(handoffMarkerPath(os.Getenv("TMUX"), pane)) == nil
+	if pane == "" {
+		return false, false
+	}
+	marker := handoffMarkerPath(os.Getenv("TMUX"), pane)
+	mark, err := os.ReadFile(marker)
+	if err != nil || os.Remove(marker) != nil {
+		return false, false
+	}
+	return true, string(mark) != handoffStopMark
 }
 
 // handoffHookContext returns the text a hook event should add to Claude's
@@ -128,6 +169,13 @@ func handoffHookContext(p map[string]any) (string, func()) {
 			return loadHandoffNote(str(p["cwd"]), time.Now())
 		}
 	case "UserPromptSubmit":
+		// The user spoke after the reservation, e.g. to stop the handoff. After
+		// Esc no Stop hook runs, so the reservation would clear a later turn.
+		if !strings.HasPrefix(strings.TrimSpace(str(p["prompt"])), "<task-notification>") {
+			if reserved, _ := takeClearReservation(); reserved {
+				return "ユーザーの発言が届いたため、handoff の自動 /clear の予約を取り消しました。発言の内容に従ってください。引き継ぎを続けるよう求められた場合だけ、資料を最新にして予約し直してください。", nil
+			}
+		}
 		return contextWarning(str(p["session_id"]), str(p["transcript_path"])), nil
 	}
 	return "", nil
@@ -146,8 +194,11 @@ func loadHandoffNote(cwd string, now time.Time) (string, func()) {
 	if err != nil {
 		return "", nil
 	}
-	return "前のセッションからの引き継ぎ資料です(handoff スキルで作成。ファイルは読み込み後に削除済み)。内容を一、二行で要約したら、ユーザーに確認せず「次にやること」の1番から作業を続けてください。資料に「再開前にユーザーに確認」等の指示がある場合や、ユーザーが別の指示をした場合はそちらに従ってください。\n\n" + string(note),
-		func() { os.Remove(path) }
+	done := func() { os.Remove(path) }
+	if strings.HasPrefix(string(note), handoffStopLine) {
+		return "前のセッションからの引き継ぎ資料です(handoff スキルで作成。ファイルは読み込み後に削除済み)。前のセッションでユーザーが作業の停止を依頼しています。ユーザーから再開の指示があるまで、「次にやること」の作業も、監視やビルドなどの準備も始めないでください。\n\n" + string(note), done
+	}
+	return "前のセッションからの引き継ぎ資料です(handoff スキルで作成。ファイルは読み込み後に削除済み)。内容を一、二行で要約したら、ユーザーに確認せず「次にやること」の1番から作業を続けてください。資料に「再開前にユーザーに確認」等の指示がある場合や、ユーザーが別の指示をした場合はそちらに従ってください。\n\n" + string(note), done
 }
 
 // contextWarning asks Claude to hand off once the main conversation uses more
@@ -178,7 +229,8 @@ func contextWarning(session, transcript string) string {
 	return fmt.Sprintf("コンテキスト使用量が約 %d トークンに達しています。今のユーザーの依頼を最後まで終えた後、了承を求めずに次の手順で引き継いでください。"+
 		"(1)「%d秒後に引き継ぎを開始し、/clear します。止めるには Esc を押してください」と伝える。"+
 		"(2) Bash で `%s handoff wait` をフォアグラウンドで実行して待つ。"+
-		"(3) 停止依頼がなければ handoff スキルを実行する。"+
+		"(3) 引き継ぎの停止依頼がなければ handoff スキルを実行する。"+
+		"ユーザーが作業の停止や終了(「キリが良い所で終えて」「今日はここまで」等)を依頼している場合は、引き継ぎ後に作業が自動で再開しないよう、スキルの手順に従って `reserve -stop` で予約する。"+
 		"待機中や引き継ぎ中にユーザーから停止依頼が届いたら中止し、/clear を予約済みなら `%s handoff cancel` で取り消す。"+
 		"ユーザーへの質問や確認の返答待ちでターンを終える場合は、今回は引き継ぎをしない。", used, envInt("HANDOFF_WAIT_SECONDS", 10), exe, exe)
 }

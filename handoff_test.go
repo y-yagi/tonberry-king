@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -70,7 +71,8 @@ func TestReserveIsPerPane(t *testing.T) {
 		}
 		return strings.TrimSpace(out.String())
 	}
-	if got := reserve("127.0.0.1:1"); got != "manual" || takeClearReservation() {
+	taken := func() bool { reserved, _ := takeClearReservation(); return reserved }
+	if got := reserve("127.0.0.1:1"); got != "manual" || taken() {
 		t.Fatalf("without a server: %q", got)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
@@ -79,12 +81,86 @@ func TestReserveIsPerPane(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 	t.Setenv("TMUX_PANE", "%2")
-	if takeClearReservation() {
+	if taken() {
 		t.Fatal("another pane took the reservation")
 	}
 	t.Setenv("TMUX_PANE", "%1")
-	if !takeClearReservation() || takeClearReservation() {
+	if !taken() || taken() {
 		t.Fatal("reservation must be consumed exactly once")
+	}
+}
+
+// After a request to stop working the next session must not go on by itself.
+func TestReserveStop(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TMUX", "/tmp/sock,1,0")
+	t.Setenv("TMUX_PANE", "%1")
+	t.Chdir(t.TempDir())
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	reserve := func(args ...string) error {
+		return runHandoff(append([]string{"reserve"}, args...), strings.TrimPrefix(srv.URL, "http://"), io.Discard)
+	}
+
+	if reserve("-stop") == nil {
+		t.Fatal("reserved without a note")
+	}
+	os.MkdirAll(handoffDir(), 0o700)
+	os.WriteFile(handoffNotePath(cwd), []byte("# note"), 0o600)
+	if reserve("-typo") == nil {
+		t.Fatal("accepted an unknown flag")
+	}
+	if reserved, _ := takeClearReservation(); reserved {
+		t.Fatal("a failed call left a reservation")
+	}
+
+	if err := reserve(); err != nil {
+		t.Fatal(err)
+	}
+	if reserved, resume := takeClearReservation(); !reserved || !resume {
+		t.Fatalf("plain: reserved=%v resume=%v", reserved, resume)
+	}
+	if text, _ := loadHandoffNote(cwd, time.Now()); !strings.Contains(text, "作業を続けてください") {
+		t.Fatalf("plain note does not continue: %q", text)
+	}
+
+	if err := reserve("-stop"); err != nil {
+		t.Fatal(err)
+	}
+	if reserved, resume := takeClearReservation(); !reserved || resume {
+		t.Fatalf("-stop: reserved=%v resume=%v", reserved, resume)
+	}
+	text, _ := loadHandoffNote(cwd, time.Now())
+	if strings.Contains(text, "作業を続けてください") || !strings.Contains(text, "再開の指示があるまで") || !strings.Contains(text, "# note") {
+		t.Fatalf("stopped note: %q", text)
+	}
+}
+
+func TestUserPromptDropsReservation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TMUX", "/tmp/sock,1,0")
+	t.Setenv("TMUX_PANE", "%1")
+	marker := handoffMarkerPath("/tmp/sock,1,0", "%1")
+	os.MkdirAll(filepath.Dir(marker), 0o700)
+	os.WriteFile(marker, nil, 0o600)
+
+	prompt := func(s string) string {
+		text, _ := handoffHookContext(map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": s})
+		return text
+	}
+	if text := prompt("<task-notification>\n<task-id>x</task-id>"); text != "" {
+		t.Fatalf("a background task dropped the reservation: %q", text)
+	}
+	if text := prompt("止めて"); !strings.Contains(text, "取り消しました") {
+		t.Fatalf("got %q", text)
+	}
+	if reserved, _ := takeClearReservation(); reserved {
+		t.Fatal("the reservation is still there")
 	}
 }
 

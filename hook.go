@@ -45,9 +45,11 @@ func runHook(addr string, handoff bool) {
 		}
 	}
 	if handoff {
-		if str(payload["hook_event_name"]) == "Stop" && takeClearReservation() {
-			payload["_handoff_clear"] = true
-			payload["_handoff_resume"] = os.Getenv("HANDOFF_AUTO_RESUME") != "0"
+		if str(payload["hook_event_name"]) == "Stop" {
+			if reserved, resume := takeClearReservation(); reserved {
+				payload["_handoff_clear"] = true
+				payload["_handoff_resume"] = resume && os.Getenv("HANDOFF_AUTO_RESUME") != "0"
+			}
 		}
 		if text, done := handoffHookContext(payload); text != "" {
 			if writeHookContext(os.Stdout, str(payload["hook_event_name"]), text) == nil && done != nil {
