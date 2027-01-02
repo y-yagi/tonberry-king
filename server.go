@@ -1066,6 +1066,10 @@ func serve(cfg serveConfig) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Before the projects run: after a reboot, the tmux pane of a saved session
+	// may belong to something else, which must not get the session's messages.
+	store.sweep()
+
 	go func() {
 		t := time.NewTicker(livenessTick)
 		defer t.Stop()

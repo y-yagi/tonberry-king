@@ -32,13 +32,19 @@ const (
 	maxNudges       = 2
 	// The manager keeps the user's own default model.
 	defaultWorkerModel = "sonnet"
-	maxGateOutput      = 6000 // what the agent gets back; the full output is in a file
+	// A manager that keeps ending is replaced ever more slowly, but never given
+	// up on: the cause, such as a usage limit, may pass.
+	minManagerWait    = time.Minute
+	maxManagerWait    = 30 * time.Minute
+	managerWaitResets = time.Hour // without a restart; must be longer than maxManagerWait
+	maxGateOutput     = 6000      // what the agent gets back; the full output is in a file
 )
 
 // Variables so tests can shorten them.
 var (
-	idleBeforeNudge = time.Minute     // a worker that stopped without reporting
-	settleBeforeMsg = 2 * time.Second // an idle session may be about to start its next turn
+	idleBeforeNudge = time.Minute      // a worker that stopped without reporting
+	settleBeforeMsg = 2 * time.Second  // an idle session may be about to start its next turn
+	managerGone     = 10 * time.Second // a session also looks ended for a moment during /clear
 )
 
 // "integration", "manager" and "gate" cannot match.
@@ -54,6 +60,25 @@ type orchestrator struct {
 	addr  string
 	exe   string
 	gates sync.Map // IDs of the projects whose gate is busy
+
+	managerMu sync.Mutex // held while a manager is started, so that there is only one
+	managers  map[string]*managerWatch
+}
+
+// managerWatch is what the server remembers about replacing a project's
+// manager. It is not saved: a new server may try again at once.
+type managerWatch struct {
+	goneSince time.Time // zero while the manager is alive
+	restarts  int       // in a row
+	last      time.Time // the last restart
+}
+
+// wait is how long after the last restart the next one may follow.
+func (w *managerWatch) wait() time.Duration {
+	if w.restarts == 0 {
+		return 0
+	}
+	return min(minManagerWait<<min(w.restarts-1, 10), maxManagerWait)
 }
 
 func newOrchestrator(ctl *controller, dir, addr string) (*orchestrator, error) {
@@ -69,7 +94,7 @@ func newOrchestrator(ctl *controller, dir, addr string) (*orchestrator, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &orchestrator{ctl: ctl, ps: ps, root: root, addr: addr, exe: exe}, nil
+	return &orchestrator{ctl: ctl, ps: ps, root: root, addr: addr, exe: exe, managers: map[string]*managerWatch{}}, nil
 }
 
 func (o *orchestrator) path(p Project, name string) string { return filepath.Join(o.root, p.ID, name) }
@@ -153,11 +178,13 @@ func (o *orchestrator) create(req projectRequest) (Project, error) {
 		o.cleanup(p, true)
 		return Project{}, err
 	}
+	o.managerMu.Lock() // or keepManager could be faster
+	defer o.managerMu.Unlock()
 	if err := o.ps.add(&p); err != nil {
 		o.cleanup(p, true)
 		return Project{}, err
 	}
-	return o.startManager(p.ID)
+	return o.launchManager(p.ID, "started")
 }
 
 func (o *orchestrator) setup(p Project) error {
@@ -211,6 +238,13 @@ func (o *orchestrator) alive(name string) bool {
 
 // startManager starts the manager agent, or replaces one that has ended.
 func (o *orchestrator) startManager(id string) (Project, error) {
+	o.managerMu.Lock()
+	defer o.managerMu.Unlock()
+	return o.launchManager(id, "started")
+}
+
+// launchManager is startManager for callers that hold managerMu.
+func (o *orchestrator) launchManager(id, event string) (Project, error) {
 	p, err := o.ps.get(id)
 	if err != nil {
 		return p, err
@@ -232,11 +266,69 @@ func (o *orchestrator) startManager(id string) (Project, error) {
 	if err != nil {
 		return p, err
 	}
-	return o.update(id, func(p *Project) error {
+	p, err = o.update(id, func(p *Project) error {
 		p.ManagerTmux = name
-		p.log("Manager", "started")
+		p.log("Manager", event)
 		return nil
 	})
+	if err != nil || p.finished() { // canceled or removed during the launch
+		o.kill(name)
+	}
+	return p, err
+}
+
+// needsManager reports whether the project cannot go on without its manager.
+func (p *Project) needsManager() bool {
+	return len(p.Inbox) > 0 || p.Status == ProjectPlanning ||
+		// It was told that nothing can start, but may have ended before it acted.
+		p.Status == ProjectRunning && p.Idle
+}
+
+// keepManager replaces a manager that has ended, e.g. because the computer was
+// restarted, when the project needs it. The new one reads the state of the
+// project first and then gets the messages in the inbox.
+func (o *orchestrator) keepManager(id string) {
+	o.managerMu.Lock()
+	defer o.managerMu.Unlock()
+	p, err := o.ps.get(id)
+	if err != nil || p.finished() {
+		delete(o.managers, id)
+		return
+	}
+	w := o.managers[id]
+	if w == nil {
+		w = &managerWatch{}
+		o.managers[id] = w
+	}
+	now := time.Now()
+	if o.alive(p.ManagerTmux) {
+		w.goneSince = time.Time{}
+		return
+	}
+	if w.goneSince.IsZero() {
+		w.goneSince = now
+	}
+	if now.Sub(w.last) > managerWaitResets {
+		w.restarts = 0
+	}
+	if !p.needsManager() || now.Sub(w.goneSince) < managerGone || now.Sub(w.last) < w.wait() {
+		return
+	}
+	w.restarts++
+	w.last, w.goneSince = now, time.Time{}
+	// Its session may still be there, e.g. if it was removed from the
+	// dashboard. Two managers would get in each other's way.
+	if p.ManagerTmux != "" {
+		s, _ := o.ctl.store.byTmuxSession(p.ManagerTmux)
+		tmuxOutput(s.TmuxSocket, nil, "kill-session", "-t", "="+p.ManagerTmux) // usually gone
+	}
+	if _, err := o.launchManager(id, "restarted, because its session had ended"); err != nil {
+		log.Printf("project %s: restart the manager: %v", id, err)
+		o.update(id, func(p *Project) error {
+			p.log("Manager", fmt.Sprintf("could not be restarted (next try in %s): %v", w.wait(), err))
+			return nil
+		})
+	}
 }
 
 func (o *orchestrator) approve(id string, rev int) (Project, error) {
@@ -595,6 +687,7 @@ func (o *orchestrator) step(ctx context.Context, p Project) {
 	if cur, err := o.ps.get(p.ID); err == nil {
 		o.deliverToManager(cur)
 	}
+	o.keepManager(p.ID)
 }
 
 // watch looks after the session of a running task.

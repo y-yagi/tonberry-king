@@ -43,9 +43,9 @@ esac
 		"GIT_COMMITTER_EMAIL": "t@example.com", "GIT_CONFIG_GLOBAL": "/dev/null"} {
 		t.Setenv(k, v)
 	}
-	old := settleBeforeMsg
-	settleBeforeMsg = 0
-	t.Cleanup(func() { settleBeforeMsg = old })
+	oldSettle, oldGone := settleBeforeMsg, managerGone
+	settleBeforeMsg, managerGone = 0, 0
+	t.Cleanup(func() { settleBeforeMsg, managerGone = oldSettle, oldGone })
 
 	e.git(repo, "init", "-q", "-b", "main")
 	e.commit(repo, "file.txt", "base\n")
@@ -463,6 +463,104 @@ func TestProjectStuckAgents(t *testing.T) {
 	}
 	if code, _ := e.agent(e.get(p.ID).Tasks[0].Token, "done", "", "r"); code == 200 {
 		t.Fatal("an agent of a canceled project was accepted")
+	}
+}
+
+// A manager that has ended is replaced when the project needs it.
+func TestProjectManagerRestart(t *testing.T) {
+	e := newProjectEnv(t)
+	p := e.start("", twoTasks)
+	past := time.Now().Add(-time.Hour)
+	first := p.ManagerTmux
+	e.step(p.ID)
+	if got := e.get(p.ID); got.ManagerTmux != first {
+		t.Fatal("a manager that is alive was replaced")
+	}
+
+	// A session looks ended for a moment during /clear.
+	managerGone = time.Hour
+	e.setSession(first, StatusEnded, past)
+	e.step(p.ID)
+	if got := e.get(p.ID); got.ManagerTmux != first {
+		t.Fatal("the manager was replaced at once")
+	}
+	managerGone = 0
+	e.step(p.ID)
+	second := e.get(p.ID).ManagerTmux
+	if second == first || !e.o.alive(second) {
+		t.Fatalf("not replaced: %s", second)
+	}
+	if b, _ := os.ReadFile(e.tmuxLog); !strings.Contains(string(b), "kill-session\n-t\n="+first+"\n") {
+		t.Fatal("the old session was not cleaned up")
+	}
+	if len(e.get(p.ID).Inbox) == 0 {
+		t.Fatal("the messages were dropped")
+	}
+	e.setSession(second, StatusInput, past)
+	e.step(p.ID)
+	if in := e.get(p.ID).Inbox; len(in) != 0 {
+		t.Fatalf("not delivered to the new manager: %q", in)
+	}
+
+	// Nothing for it to do while a task runs.
+	w := e.o.managers[p.ID]
+	w.last = time.Now().Add(-2 * managerWaitResets)
+	e.setSession(second, StatusEnded, past)
+	e.step(p.ID)
+	if got := e.get(p.ID); got.ManagerTmux != second {
+		t.Fatal("replaced without need")
+	}
+
+	// It ended after it was told that nothing can start. A new server, which
+	// has lost the session, goes on too.
+	e.o.update(p.ID, func(p *Project) error {
+		p.block(p.Tasks[0], "x")
+		p.checkIdle()
+		p.Inbox = nil
+		return nil
+	})
+	e.o.ctl.store.clearEnded()
+	e.o.managers = map[string]*managerWatch{}
+	e.step(p.ID)
+	third := e.get(p.ID).ManagerTmux
+	if third == second || !e.o.alive(third) {
+		t.Fatal("not replaced in an idle project")
+	}
+
+	// A failing launch is repeated, but not at once.
+	e.setSession(third, StatusEnded, past)
+	e.o.ctl.claudeBin = "no-such-claude"
+	w = e.o.managers[p.ID]
+	w.last = time.Now().Add(-w.wait())
+	for range 3 {
+		e.step(p.ID)
+	}
+	if got := e.get(p.ID); w.restarts != 2 || !strings.Contains(got.Log[len(got.Log)-1].Detail, "next try in 2m0s") {
+		t.Fatalf("restarts = %d, log: %+v", w.restarts, got.Log[len(got.Log)-1])
+	}
+	e.o.ctl.claudeBin = "claude"
+	w.last = time.Now().Add(-w.wait())
+	e.step(p.ID)
+	fourth := e.get(p.ID).ManagerTmux
+	if fourth == third {
+		t.Fatal("not repeated")
+	}
+
+	if _, err := e.o.cancel(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.setSession(fourth, StatusEnded, past)
+	e.o.keepManager(p.ID)
+	if got := e.get(p.ID); got.ManagerTmux != fourth {
+		t.Fatal("a canceled project got a manager")
+	}
+}
+
+func TestManagerWait(t *testing.T) {
+	for n, want := range map[int]time.Duration{0: 0, 1: time.Minute, 3: 4 * time.Minute, 6: maxManagerWait, 1000: maxManagerWait} {
+		if got := (&managerWatch{restarts: n}).wait(); got != want {
+			t.Errorf("%d: %s, want %s", n, got, want)
+		}
 	}
 }
 
