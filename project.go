@@ -87,6 +87,7 @@ type Project struct {
 	ParallelWhy string         `json:"parallel_why,omitempty"` // its reason
 	WorkerArgs  string         `json:"worker_args,omitempty"`
 	Status      string         `json:"status"`
+	Paused      bool           `json:"paused,omitempty"`  // no agent runs until the user resumes it; Status is kept
 	Summary     string         `json:"summary,omitempty"` // the manager's design summary
 	PlanRev     int            `json:"plan_rev"`          // so that only the plan that was shown can be approved
 	Report      string         `json:"report,omitempty"`  // the manager's final report
@@ -130,6 +131,31 @@ func (t *ProjectTask) active() bool {
 
 // endReview forgets the running review, so that its agent is no longer accepted.
 func (t *ProjectTask) endReview() { t.InReview, t.ReviewToken, t.ReviewTmux = false, "", "" }
+
+// pause stops the project until resume and returns the tmux sessions to end.
+// Work in progress stays in the worktrees: a running task becomes pending and
+// gets a new agent later, a review starts over, and so does the gate.
+func (p *Project) pause() ([]string, error) {
+	if p.finished() {
+		return nil, errors.New("the project has finished")
+	}
+	if p.Paused {
+		return nil, errors.New("the project is already paused")
+	}
+	sessions := []string{p.ManagerTmux}
+	p.Paused, p.ManagerTmux = true, ""
+	for _, t := range p.Tasks {
+		sessions = append(sessions, t.Tmux, t.ReviewTmux)
+		switch t.Status {
+		case PTaskRunning: // keeps Problem and Outbox for the next agent
+			t.Status, t.Token, t.Tmux = PTaskPending, "", ""
+		case PTaskReviewing:
+			t.ReviewToken, t.ReviewTmux = "", ""
+		}
+	}
+	p.log("Paused", "")
+	return sessions, nil
+}
 
 // block stops a task until the manager deals with it.
 func (p *Project) block(t *ProjectTask, why string) {
@@ -195,7 +221,7 @@ func checkLimit(n int) error {
 
 // nextTask returns a task that can start now, or nil.
 func (p *Project) nextTask() *ProjectTask {
-	if p.Status != ProjectRunning {
+	if p.Status != ProjectRunning || p.Paused {
 		return nil
 	}
 	n := 0
@@ -218,6 +244,9 @@ func (p *Project) nextTask() *ProjectTask {
 // checkIdle tells the manager once when nothing runs and nothing can start, so
 // that a project does not silently come to rest.
 func (p *Project) checkIdle() bool {
+	if p.Paused {
+		return false
+	}
 	busy := p.Status != ProjectRunning || p.nextTask() != nil || slices.ContainsFunc(p.Tasks, (*ProjectTask).active)
 	if busy {
 		changed := p.Idle

@@ -753,3 +753,107 @@ func TestHasDraft(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectPause(t *testing.T) {
+	e := newProjectEnv(t)
+	started := filepath.Join(t.TempDir(), "started")
+	check := "if test -e slow.txt && ! test -e '" + started + "'; then touch '" + started + "'; sleep 60; fi"
+	p := e.start(check, `[{"id":"t1","role":"develop","title":"a","body":"b"},{"id":"t2","role":"develop","title":"b","body":"b"}]`)
+	e.step(p.ID)
+	p = e.get(p.ID)
+	t1, t2 := p.Tasks[0], p.Tasks[1]
+
+	// t1 is in review and t2 has uncommitted work.
+	e.commit(e.o.path(p, "t1"), "one.txt", "1\n")
+	e.must(t1.Token, "done", "", "r")
+	e.step(p.ID)
+	e.step(p.ID)
+	review := e.get(p.ID).Tasks[0]
+	if review.ReviewTmux == "" {
+		t.Fatalf("no review: %+v", review)
+	}
+	draft := filepath.Join(e.o.path(p, "t2"), "slow.txt")
+	os.WriteFile(draft, []byte("draft"), 0o644)
+	e.o.update(p.ID, func(p *Project) error { p.Tasks[1].Problem = "fix this"; return nil })
+
+	stale := e.get(p.ID)
+	if _, err := e.o.pause(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(e.tmuxLog)
+	for _, name := range []string{p.ManagerTmux, t2.Tmux, review.ReviewTmux} {
+		if !strings.Contains(string(b), "kill-session\n-t\n="+name+"\n") {
+			t.Fatalf("%s was not stopped", name)
+		}
+		e.setSession(name, StatusEnded, time.Now())
+	}
+	if code, _ := e.agent(p.Token, "status", "", ""); code == 200 {
+		t.Fatal("an agent of a paused project was served")
+	}
+	if _, err := e.o.pause(p.ID); err == nil {
+		t.Fatal("paused twice")
+	}
+	if _, err := e.o.startManager(p.ID); err == nil {
+		t.Fatal("a paused project got a manager")
+	}
+
+	// A round that was under way neither starts nor blocks anything.
+	e.o.step(context.Background(), stale)
+	p = e.get(p.ID)
+	if p.ManagerTmux != "" || p.Tasks[0].Status != PTaskReviewing || p.Tasks[0].ReviewToken != "" || p.Tasks[1].Status != PTaskPending {
+		t.Fatalf("t1 = %+v, t2 = %+v", p.Tasks[0], p.Tasks[1])
+	}
+	// The state survives a restart of the server.
+	ps, err := newProjectStore(e.o.ps.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved, _ := ps.get(p.ID); !saved.Paused {
+		t.Fatal("not saved")
+	}
+	e.o.ps = ps
+
+	if _, err := e.o.resume(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.step(p.ID)
+	p = e.get(p.ID)
+	if !e.o.alive(p.ManagerTmux) || p.Tasks[0].ReviewTmux == "" || p.Tasks[1].Status != PTaskRunning || p.Tasks[1].Launches != 2 {
+		t.Fatalf("not resumed: t1 = %+v, t2 = %+v", p.Tasks[0], p.Tasks[1])
+	}
+	if _, err := os.Stat(draft); err != nil {
+		t.Fatal("uncommitted work was lost")
+	}
+	if out := e.must(p.Tasks[1].Token, "status", "", ""); !strings.Contains(out, "fix this") {
+		t.Fatalf("the new agent does not see the last problem: %s", out)
+	}
+
+	// Pausing stops a running check, which starts over later.
+	e.commit(e.o.path(p, "t2"), "slow.txt", "x")
+	e.must(p.Tasks[1].Token, "done", "", "r")
+	e.o.step(context.Background(), e.get(p.ID))
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for i := 0; !ok(); i++ {
+			if i > 1000 {
+				t.Fatal(what)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	wait("the check does not start", func() bool { _, err := os.Stat(started); return err == nil })
+	if _, err := e.o.pause(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	wait("the check was not stopped", func() bool { _, busy := e.o.gates.Load(p.ID); return !busy })
+	if x := e.get(p.ID).Tasks[1]; x.Status != PTaskChecking || x.Failures != 0 {
+		t.Fatalf("t2 = %+v", x)
+	}
+	if _, err := e.o.resume(p.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.step(p.ID)
+	if x := e.get(p.ID).Tasks[1]; x.Status != PTaskReviewing {
+		t.Fatalf("t2 = %+v", x)
+	}
+}

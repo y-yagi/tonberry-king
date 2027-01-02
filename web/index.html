@@ -689,7 +689,7 @@ function render() {
     if (list[0].project_id) {
       const pj = projects.find((x) => x.id === list[0].project_id);
       const sum = list.reduce((a, s) => a + (s.cost?.usd || 0), 0);
-      return `<section class="group"><h2><b>◆ ${esc(pj?.name || "Project")}</b>${pj ? `<span>· ${esc(PROJ_LABEL[pj.status])} · ${projProgress(pj)}</span>` : ""}
+      return `<section class="group"><h2><b>◆ ${esc(pj?.name || "Project")}</b>${pj ? `<span>· ${esc(projLabel(pj))} · ${projProgress(pj)}</span>` : ""}
         ${sum ? `<span title="Estimated total of the listed sessions at API list prices">· ≈${usd(sum)}</span>` : ""}
         <button data-act="project">Details</button></h2><div class="cards">${list.map(card).join("")}</div></section>`;
     }
@@ -1393,6 +1393,9 @@ const PROJ_LABEL = { planning: "Planning", approval: "Plan needs approval", runn
 const PROJ_CLASS = { planning: "starting", approval: "waiting_permission", running: "running", review: "waiting_input", done: "ended", canceled: "ended" };
 const TASK_CLASS = { pending: "ended", running: "running", checking: "compacting", reviewing: "compacting", blocked: "waiting_permission", merged: "waiting_input", canceled: "ended" };
 const projProgress = (p) => `${p.tasks?.filter((t) => t.status === "merged").length || 0}/${p.tasks?.filter((t) => t.status !== "canceled").length || 0} tasks merged`;
+const projOver = (p) => p.status === "done" || p.status === "canceled";
+const projPaused = (p) => p.paused && !projOver(p);
+const projLabel = (p) => projPaused(p) ? `Paused (${PROJ_LABEL[p.status]})` : PROJ_LABEL[p.status];
 const sessionOf = (tmux) => tmux && sessions.find((s) => s.tmux_session === tmux && s.status !== "ended");
 
 async function loadProjects() {
@@ -1436,9 +1439,9 @@ function projCard(p) {
   const id = esc(p.id);
   const btn = (act, label, cls = "") => `<button type="button" class="pc-only ${cls}" data-act="${act}" data-id="${id}">${label}</button>`;
   const mgr = sessionOf(p.manager_tmux);
-  const over = p.status === "done" || p.status === "canceled";
+  const over = projOver(p), paused = projPaused(p);
   const branch = `tonberry/${p.id}/integration`;
-  return `<div class="pj"><div class="row"><span class="badge s-${PROJ_CLASS[p.status]}">${PROJ_LABEL[p.status]}</span>
+  return `<div class="pj"><div class="row"><span class="badge s-${paused ? "ended" : PROJ_CLASS[p.status]}">${esc(projLabel(p))}</span>
       <span class="pj-name">${esc(p.name)}</span><span class="meta">${projProgress(p)}</span></div>
     <div class="meta">${esc(home(p.dir))} · from ${esc(p.base)} · ${esc(branch)} · up to ${Math.min(p.parallel || p.max_parallel, p.max_parallel)} at once (limit ${p.max_parallel})</div>
     <details data-key="${id}-goal"><summary>Goal</summary><div class="box">${esc(p.goal)}</div></details>
@@ -1452,7 +1455,9 @@ function projCard(p) {
     <div class="actions">
       ${p.status === "approval" ? btn("approve", "Approve and start", "primary") : ""}
       ${p.status === "review" ? btn("merge", `Merge into ${esc(p.base)}`, "primary") : ""}
-      ${mgr ? `<button type="button" data-act="open" data-id="${esc(mgr.id)}">Talk to the manager</button>` : over ? "" : btn("manager", "Restart the manager", "accent s-waiting_permission")}
+      ${paused ? btn("resume", "Resume", "primary") : ""}
+      ${mgr ? `<button type="button" data-act="open" data-id="${esc(mgr.id)}">Talk to the manager</button>` : over || paused ? "" : btn("manager", "Restart the manager", "accent s-waiting_permission")}
+      ${over || paused ? "" : btn("pause", "Pause")}
       ${over ? "" : btn("limit", "Change limit")}
       ${over ? btn("remove", "Delete", "danger") : btn("cancel", "Cancel project", "danger")}
     </div></div>`;
@@ -1512,6 +1517,7 @@ $("pjBody").addEventListener("click", async (e) => {
   const p = projects.find((x) => x.id === id);
   const ask = {
     merge: `Merge the result into ${p.base} in ${home(p.dir)}?`,
+    pause: `Pause "${p.name}"? All its agents are stopped now, so you can shut the computer down. Files they changed are kept. After Resume, new agents continue from there, without the conversations so far.`,
     cancel: `Cancel "${p.name}" and stop all its agents?`,
     remove: `Delete "${p.name}"? Its worktrees and task branches are removed. The integration branch is kept unless it was merged.`,
   }[el.dataset.act];

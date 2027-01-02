@@ -59,7 +59,7 @@ type orchestrator struct {
 	root  string // <root>/<project>/ holds the worktrees, prompts and gate logs
 	addr  string
 	exe   string
-	gates sync.Map // IDs of the projects whose gate is busy
+	gates sync.Map // project ID -> context.CancelFunc of its busy gate
 
 	managerMu sync.Mutex // held while a manager is started, so that there is only one
 	managers  map[string]*managerWatch
@@ -252,6 +252,9 @@ func (o *orchestrator) launchManager(id, event string) (Project, error) {
 	if p.finished() {
 		return p, errors.New("the project has finished")
 	}
+	if p.Paused {
+		return p, errors.New("the project is paused; resume it first")
+	}
 	if o.alive(p.ManagerTmux) {
 		return p, errors.New("the manager is already running")
 	}
@@ -271,7 +274,7 @@ func (o *orchestrator) launchManager(id, event string) (Project, error) {
 		p.log("Manager", event)
 		return nil
 	})
-	if err != nil || p.finished() { // canceled or removed during the launch
+	if err != nil || p.finished() || p.Paused { // or removed, during the launch
 		o.kill(name)
 	}
 	return p, err
@@ -293,6 +296,9 @@ func (o *orchestrator) keepManager(id string) {
 	p, err := o.ps.get(id)
 	if err != nil || p.finished() {
 		delete(o.managers, id)
+		return
+	}
+	if p.Paused {
 		return
 	}
 	w := o.managers[id]
@@ -379,6 +385,49 @@ func (o *orchestrator) cancel(id string) (Project, error) {
 		o.killAll(p)
 	}
 	return p, err
+}
+
+// pause ends all agents and the check of a project, e.g. to shut the computer
+// down. The state is saved, so resume also works after a restart.
+func (o *orchestrator) pause(id string) (Project, error) {
+	var sessions []string
+	p, err := o.update(id, func(p *Project) (err error) {
+		sessions, err = p.pause()
+		return err
+	})
+	if err != nil {
+		return p, err
+	}
+	if cancel, ok := o.gates.Load(id); ok {
+		cancel.(context.CancelFunc)()
+	}
+	for _, name := range sessions {
+		o.kill(name)
+	}
+	return p, nil
+}
+
+// resume lets a paused project go on with a new manager; run starts the other
+// agents.
+func (o *orchestrator) resume(id string) (Project, error) {
+	p, err := o.update(id, func(p *Project) error {
+		if p.finished() || !p.Paused {
+			return errors.New("the project is not paused")
+		}
+		p.Paused = false
+		p.log("Resumed", "")
+		return nil
+	})
+	if err != nil {
+		return p, err
+	}
+	o.managerMu.Lock()
+	defer o.managerMu.Unlock()
+	delete(o.managers, id) // do not wait because of earlier restarts
+	if p, err = o.launchManager(id, "started again"); err != nil {
+		return p, fmt.Errorf("resumed, but the manager could not be started: %w", err)
+	}
+	return p, nil
 }
 
 // mergeIntoBase merges the integration branch in the user's own working tree.
@@ -489,6 +538,7 @@ func (o *orchestrator) routes(mux *http.ServeMux, remote bool) {
 	})
 	for name, fn := range map[string]func(string) (Project, error){
 		"manager": o.startManager, "cancel": o.cancel, "merge": o.mergeIntoBase,
+		"pause": o.pause, "resume": o.resume,
 	} {
 		mux.HandleFunc("POST /api/projects/{id}/"+name, func(w http.ResponseWriter, r *http.Request) {
 			_, err := fn(r.PathValue("id"))
@@ -576,10 +626,10 @@ func (o *orchestrator) startTask(p Project, t ProjectTask) error {
 	// Set before the launch, so that the agent's first call is accepted.
 	if _, err := o.update(p.ID, func(p *Project) error {
 		x := p.task(t.ID)
-		if p.Status != ProjectRunning || x == nil || x.Status != PTaskPending {
+		if p.Status != ProjectRunning || p.Paused || x == nil || x.Status != PTaskPending {
 			return errors.New("the task is no longer pending")
 		}
-		x.Status, x.Token, x.Tmux, x.Problem, x.Nudges = PTaskRunning, token, "", "", 0
+		x.Status, x.Token, x.Tmux, x.Nudges = PTaskRunning, token, "", 0
 		x.Launches++
 		p.log("Started", t.ID+" ("+t.Role+") "+t.Title)
 		return nil
@@ -595,15 +645,14 @@ func (o *orchestrator) startTask(p Project, t ProjectTask) error {
 	if err != nil {
 		return err
 	}
-	cur, err := o.update(p.ID, func(p *Project) error {
-		p.task(t.ID).Tmux = name
+	if _, err := o.update(p.ID, func(p *Project) error {
+		x := p.task(t.ID)
+		if p.finished() || x.Token != token {
+			return errors.New("the task is no longer running")
+		}
+		x.Tmux = name
 		return nil
-	})
-	if err != nil {
-		return err
-	}
-	// Canceled during the launch.
-	if x := cur.task(t.ID); cur.finished() || x.Status == PTaskCanceled {
+	}); err != nil { // canceled or paused during the launch
 		o.kill(name)
 	}
 	return nil
@@ -618,7 +667,7 @@ func (o *orchestrator) run(ctx context.Context) {
 			return
 		case <-tick.C:
 			for _, p := range o.ps.snapshot() {
-				if !p.finished() {
+				if !p.finished() && !p.Paused {
 					o.step(ctx, p)
 				}
 			}
@@ -648,12 +697,19 @@ func (o *orchestrator) step(ctx context.Context, p Project) {
 		if t.Status != PTaskChecking {
 			continue
 		}
-		if _, busy := o.gates.LoadOrStore(p.ID, true); !busy {
-			go func() {
-				defer o.gates.Delete(p.ID)
-				o.gate(ctx, p, *t)
-			}()
+		gctx, cancel := context.WithCancel(ctx)
+		if _, busy := o.gates.LoadOrStore(p.ID, cancel); busy {
+			cancel()
+			break
 		}
+		go func() {
+			defer cancel()
+			defer o.gates.Delete(p.ID)
+			// A pause from before the gate was stored could not cancel it.
+			if cur, err := o.ps.get(p.ID); err == nil && !cur.Paused {
+				o.gate(gctx, p, *t)
+			}
+		}()
 		break
 	}
 	for {
@@ -669,7 +725,7 @@ func (o *orchestrator) step(ctx context.Context, p Project) {
 			log.Printf("project %s: start %s: %v", p.ID, t.ID, err)
 			o.update(p.ID, func(p *Project) error {
 				x := p.task(t.ID)
-				if x.Status != PTaskPending && x.Status != PTaskRunning {
+				if p.Paused || x.Status != PTaskPending && x.Status != PTaskRunning {
 					return errors.New("no longer active")
 				}
 				p.block(x, "its agent could not be started: "+err.Error())
@@ -737,7 +793,7 @@ func reviewName(task string) string { return task + "-review" }
 func (o *orchestrator) updateReview(p Project, t ProjectTask, fn func(p *Project, t *ProjectTask)) (Project, error) {
 	return o.update(p.ID, func(p *Project) error {
 		x := p.task(t.ID)
-		if p.finished() || x == nil || x.Status != PTaskReviewing || x.Commit != t.Commit {
+		if p.finished() || p.Paused || x == nil || x.Status != PTaskReviewing || x.Commit != t.Commit {
 			return errors.New("the review is no longer needed")
 		}
 		fn(p, x)
@@ -793,8 +849,11 @@ func (o *orchestrator) startReview(p Project, t ProjectTask) error {
 // watchReview looks after the session of a reviewer.
 func (o *orchestrator) watchReview(p Project, t ProjectTask) {
 	block := func(why string) {
-		o.updateReview(p, t, func(p *Project, t *ProjectTask) {
-			p.block(t, why+"\n`retry` starts a new reviewer; `message` sends the task back to its developer instead.")
+		o.updateReview(p, t, func(p *Project, x *ProjectTask) {
+			if x.ReviewToken != t.ReviewToken { // paused and resumed meanwhile
+				return
+			}
+			p.block(x, why+"\n`retry` starts a new reviewer; `message` sends the task back to its developer instead.")
 		})
 	}
 	s, ok := o.ctl.store.byTmuxSession(t.ReviewTmux)
@@ -874,11 +933,11 @@ func hasDraft(styled string) bool {
 func (o *orchestrator) gate(ctx context.Context, p Project, t ProjectTask) {
 	merged, problem, err := o.tryMerge(ctx, p, t)
 	if ctx.Err() != nil {
-		return // shutting down; the task is still "checking" and runs again
+		return // shutting down or paused; the task is still "checking" and runs again
 	}
 	cur, uerr := o.update(p.ID, func(p *Project) error {
 		x := p.task(t.ID)
-		if p.finished() || x == nil || x.Status != PTaskChecking || x.Commit != t.Commit {
+		if p.finished() || p.Paused || x == nil || x.Status != PTaskChecking || x.Commit != t.Commit {
 			return errors.New("changed meanwhile")
 		}
 		switch {

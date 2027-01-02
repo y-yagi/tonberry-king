@@ -105,6 +105,8 @@ func (o *orchestrator) handleAgent(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case p.finished():
 		err = errors.New("the project has finished; stop working")
+	case p.Paused:
+		err = errors.New("the user paused the project; stop working")
 	case reviewer:
 		text, err = o.reviewerCommand(p, task, r.PathValue("command"), req)
 	case task != "":
@@ -309,7 +311,7 @@ func (o *orchestrator) managerCommand(p Project, command string, req agentReques
 				return nil
 			}
 			old = t.Tmux
-			t.Status, t.Token, t.Failures, t.Rejected, t.Outbox = PTaskPending, "", 0, 0, nil
+			t.Status, t.Token, t.Problem, t.Failures, t.Rejected, t.Outbox = PTaskPending, "", "", 0, 0, nil
 			return nil
 		})
 		if err != nil {
